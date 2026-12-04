@@ -41,6 +41,22 @@ export const MONTHS = {
 export const months = () => MONTHS[lang];
 
 export const PT = {
+  "Live · {time}": "Em direto · {time}",
+  "Metro station": "Estação de metro",
+  "Unir stop": "Paragem Unir",
+  "STCP stop": "Paragem STCP",
+  "then {time}": "depois {time}",
+  "Ask anything…": "Pergunte o que quiser…",
+  "Next bus near me?": "Próximo autocarro perto de mim?",
+  "Ask the assistant": "Perguntar ao assistente",
+  "How do I get to the airport?": "Como vou para o aeroporto?",
+  "See what's leaving from the stops around you.": "Veja o que parte das paragens à sua volta.",
+  "or type an address": "ou escreva uma morada",
+  "Near you": "Perto de si",
+  "Next departures near you": "Próximas partidas perto de si",
+  "No departures from stops within 600 m in the next hours.": "Sem partidas nas paragens a menos de 600 m nas próximas horas.",
+  "STCP buses": "Autocarros STCP",
+  "Next departures": "Próximas partidas",
   // tabs, header, status
   "Nearby": "Perto",
   "Trip": "Viagem",
@@ -280,7 +296,7 @@ export const PT = {
   "Nearest pharmacy to me?": "Qual é a farmácia mais próxima?",
   "Check the details: {list} isn't in the app's data for this answer.": "Confirme os detalhes: {list} não está nos dados da app para esta resposta.",
   "Check the details: {list} aren't in the app's data for this answer.": "Confirme os detalhes: {list} não estão nos dados da app para esta resposta.",
-  "Ask about buses (STCP and Unir), the Metro, stops, trips and places nearby in Porto. Answers come from the app's timetables, live buses, trip planner and OpenStreetMap.": "Pergunte sobre autocarros (STCP e Unir), o Metro, paragens, viagens e locais perto de si no Porto. As respostas vêm dos horários da app, dos autocarros em direto, do planeador de viagens e do OpenStreetMap.",
+  "Ask about buses, Metro, trips or places nearby. Tap a card in the answer to check it.": "Pergunte sobre autocarros, Metro, viagens ou locais perto. Toque num cartão da resposta para confirmar.",
   "Try again": "Tentar de novo",
   "{n} lookup left today": "{n} consulta restante hoje",
   "{n} lookups left today": "{n} consultas restantes hoje",

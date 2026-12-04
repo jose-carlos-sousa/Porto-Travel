@@ -105,7 +105,7 @@ export function createAsk(ctx) {
   function logHtml() {
     let html = "";
     if (!chat.turns.length && !running) {
-      html += `<div class="ask-intro"><p>${tr("Ask about buses (STCP and Unir), the Metro, stops, trips and places nearby in Porto. Answers come from the app's timetables, live buses, trip planner and OpenStreetMap.")}</p>
+      html += `<div class="ask-intro"><p>${tr("Ask about buses, Metro, trips or places nearby. Tap a card in the answer to check it.")}</p>
         <div class="ask-suggestions">${suggestions().map((q) => `<button class="ask-suggest" data-act="ask-suggest" data-q="${esc(q)}">${esc(q)}</button>`).join("")}</div></div>`;
     }
     html += chat.turns.map(turnHtml).join("");

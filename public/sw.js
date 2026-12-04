@@ -1,8 +1,8 @@
 // Minimal offline support: cache the app shell and static GTFS data;
 // live /api/* calls always go to the network.
-const VERSION = "v6";
+const VERSION = "v7";
 const SHELL = ["/", "/index.html", "/style.css", "/app.js", "/trip.js", "/js/transit.js", "/js/planner.js", "/js/live.js", "/js/places.js", "/js/calendar.js", "/js/poller.js", "/js/unir.js",
-  "/ask.js", "/js/agent.js", "/js/agent-tools.js", "/js/richtext.js", "/js/cards.js",
+  "/ask.js", "/js/agent.js", "/js/agent-tools.js", "/js/richtext.js", "/js/cards.js", "/js/i18n.js", "/js/board.js",
   "/vendor/leaflet/leaflet.js", "/vendor/leaflet/leaflet.css", "/icon.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {

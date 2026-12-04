@@ -202,6 +202,16 @@ for (const width of [360, 390]) {
     assert(await page.locator(".msg").count() === 0, "messages left after New chat");
   });
 
+  await check(`${P} home: typing in the Ask box opens the chat and asks`, async () => {
+    await go("#/");
+    await page.locator("#home-ask-input").fill("When is the next bus at Bolhão?");
+    await page.locator("#home-ask button[type=submit]").tap();
+    await page.locator(".msg.assistant").first().waitFor({ timeout: 8000 });
+    assert((await page.evaluate(() => location.hash)) === "#/ask", "not on the Ask tab");
+    assert(/Bolhão/.test(await page.locator(".msg.user").first().innerText()), "question not sent");
+    await page.locator("[data-act=ask-new]").tap();
+  });
+
   await check(`${P} Ask: daily limit shows when it resets`, async () => {
     agentMode = "limit";
     await page.locator("#ask-input").fill("Metro to the airport?");

@@ -8,6 +8,8 @@ import { encodePlace } from "./js/places.js";
 import { secondsOfDay, isoDate } from "./js/calendar.js";
 import { addUnirToState, createUnirClient, ensureUnirRoute, upcoming, isUnirId, UNIR_COLOR } from "./js/unir.js";
 import { createPoller } from "./js/poller.js";
+import { departuresAt } from "./js/planner.js";
+import { mergeDepartures, nearBoard, groupByName } from "./js/board.js";
 import { t, tn, initLang, setLang, getLang, onLang } from "./js/i18n.js";
 initLang();
 
@@ -116,8 +118,8 @@ function setStatus(msg, bad = false) {
   const el = $("status");
   el.classList.toggle("stale", bad);
   if (!msg && !state.lastUpdate) { el.innerHTML = `<span class="dot"></span>${t("Loading live buses…")}`; return; }
-  const time = new Date(state.lastUpdate).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  el.innerHTML = `<span class="dot"></span>${msg ? esc(msg) : esc(tn(state.buses.length, "{n} bus live · updated {time}", "{n} buses live · updated {time}", { time }))}`;
+  const time = new Date(state.lastUpdate).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" });
+  el.innerHTML = `<span class="dot"></span>${msg ? esc(msg) : esc(t("Live · {time}", { time }))}`;
 }
 
 // ---------- arrivals ----------
@@ -175,60 +177,77 @@ const walkInfo = (s) => {
 };
 
 const metroLines = (s) => `<span class="mini-arr metro-lines">${s.routes.map(badge).join("")}</span>`;
-const unirLines = (s) => `<span class="mini-arr metro-lines">${s.routes.slice(0, 10).map(badge).join("")}${s.routes.length > 10 ? `<span class="sub">+${s.routes.length - 10}</span>` : ""}</span>`;
-const stopRow = (s) => s.mode === "unir" ? `
-  <li><a class="row" href="#/stop/${encodeURIComponent(s.id)}">
-    <span class="unir-u" aria-hidden="true">U</span>
-    <span class="grow"><div class="title">${esc(s.name)} <span class="code">Unir</span></div>
-      <div class="sub">${walkInfo(s)}${state.me ? " · " : ""}${t("timetable")}</div>
-      ${unirLines(s)}</span>
-  </a></li>` : s.mode === "metro" ? `
-  <li><a class="row" href="#/stop/${encodeURIComponent(s.id)}">
-    <span class="metro-m" aria-hidden="true">M</span>
-    <span class="grow"><div class="title">${esc(s.name)} <span class="code">Metro</span></div>
-      <div class="sub">${walkInfo(s)}</div>
-      ${metroLines(s)}</span>
-  </a></li>` : `
-  <li><a class="row" href="#/stop/${encodeURIComponent(s.id)}">
-    <span class="grow"><div class="title">${esc(s.name)} <span class="code">${esc(s.code)}</span></div>
-      <div class="sub">${walkInfo(s)}${state.me ? " · " : ""}${t("lines {list}", { list: s.routes.map(routeLabel).map(esc).join(", ") })}</div>
-      ${miniArrivals(s.id)}</span>
-  </a></li>`;
-
-// "Leaving near you": one row per line+direction, at the closest stop that has it
-function departureBoard() {
-  const near = nearestStops(state.stops, state.me.lat, state.me.lon, { limit: 30, maxMeters: 600 });
-  const groups = new Map();
-  for (const { stop, meters } of near) {
-    for (const a of arrivalsFor(stop.id, 40)) {
-      const key = `${rid(a.bus.route)}|${a.pattern.h}`;
-      let g = groups.get(key);
-      if (g && g.stop.id !== stop.id) continue; // a closer stop already serves this
-      if (!g) groups.set(key, (g = { route: a.bus.route, head: a.pattern.h, stop, meters, walk: walkMin(meters) * 60, arr: [] }));
-      if (!g.arr.some((x) => x.bus.id === a.bus.id)) g.arr.push(a);
-    }
-  }
-  const list = [...groups.values()].map((g) => {
-    g.arr.sort((x, y) => x.eta - y.eta);
-    g.catchable = g.arr.filter((a) => a.eta >= g.walk - 30);
-    return g;
-  }).filter((g) => g.arr.length);
-  list.sort((x, y) => (x.catchable[0]?.eta ?? 1e9) - (y.catchable[0]?.eta ?? 1e9));
-  return list;
-}
-
-const boardRow = (g) => {
-  const first = g.catchable[0];
-  const missed = g.arr.filter((a) => a.eta < g.walk - 30);
-  return `<li><a class="row" href="#/stop/${encodeURIComponent(g.stop.id)}">
-    ${badge(g.route)}
-    <span class="grow"><div class="title">→ ${esc(g.head)}</div>
-      <div class="sub">${t("at {stop}", { stop: `<b>${esc(g.stop.name)}</b>` })} · ${walkInfo(g.stop)}</div>
-      ${missed.length && !first ? `<div class="sub warn">${t("next one arrives before you can walk there")}</div>` : ""}</span>
-    <span class="right">${first ? etaHtml(first) : etaHtml(missed[0], "missed")}
-      ${g.catchable[1] ? `<div class="then">${t("then {n} min", { n: Math.round(g.catchable[1].eta / 60) })}</div>` : ""}</span>
+const unirLines = (s) => lineChips(s.routes, 10);
+const lineChips = (routes, max = 6) => {
+  const list = [...new Set(routes)];
+  return `<span class="lchips">${list.slice(0, max).map(badge).join("")}${list.length > max ? `<span class="more">+${list.length - max}</span>` : ""}</span>`;
+};
+const kindIcon = (s) => (s.mode === "metro" ? `<span class="metro-m" aria-hidden="true">M</span>`
+  : s.mode === "unir" ? `<span class="unir-u" aria-hidden="true">U</span>` : `<span class="bus-b" aria-hidden="true">${BUS_SVG}</span>`);
+const kindName = (s) => t(s.mode === "metro" ? "Metro station" : s.mode === "unir" ? "Unir stop" : "STCP stop");
+// a stop row; `group` = the same stop on both sides of the street, shown once
+const stopRow = (s, group = [s]) => {
+  const routes = group.flatMap((x) => x.routes || []);
+  const live = s.mode === "bus" ? group.flatMap((x) => arrivalsFor(x.id, 3)).filter((a) => a.age <= STALE_SEC).sort((x, y) => x.eta - y.eta).slice(0, 3) : [];
+  return `<li><a class="row" href="#/stop/${encodeURIComponent(s.id)}">
+    ${kindIcon(s)}
+    <span class="grow"><div class="title">${esc(s.name)}</div>
+      <div class="sub">${state.me ? walkInfo(s) : kindName(s)}</div>
+      ${lineChips(routes)}
+      ${live.length ? `<div class="mini-arr">${live.map((a) => `<span class="chip">${badge(a.bus.route)}${LIVE_()}${a.eta < 60 ? t("now") : `${Math.round(a.eta / 60)} min`}</span>`).join("")}</div>` : ""}</span>
   </a></li>`;
 };
+const sameStop = (s) => [s, ...[...state.stops, ...state.unirStops].filter((x) => x.id !== s.id && x.mode === s.mode
+  && norm(x.name) === norm(s.name) && haversine(x.lat, x.lon, s.lat, s.lon) <= 150)];
+
+// a departure time: live (dot + minutes), soon (minutes) or later (clock)
+function depTime(d, nowSec, cls = "") {
+  const sec = Math.max(0, d.t - nowSec);
+  if (d.live) return `<span class="eta ${sec < 60 ? "now" : ""} ${cls}">${LIVE_()}${fmtEta(sec)}</span>`;
+  return `<span class="eta sched ${cls}">${sec < 3600 ? fmtEta(sec) : trip.clock(d.t)}</span>`;
+}
+const thenTxt = (d, nowSec) => (d ? `<div class="then">${t("then {time}", { time: d.t - nowSec < 3600 ? `${Math.round((d.t - nowSec) / 60)} min` : trip.clock(d.t) })}</div>` : "");
+
+// "Next departures near you": live where buses report, timetable otherwise (built in the background)
+const nearCache = { loc: "", key: "", rows: null, busy: false };
+function nearRows() {
+  const loc = `${state.me.lat.toFixed(4)},${state.me.lon.toFixed(4)}`;
+  const key = `${loc}|${state.lastUpdate}|${Math.floor(Date.now() / 30000)}`;
+  if (nearCache.key !== key && !nearCache.busy) {
+    nearCache.busy = true;
+    computeNear().then((rows) => { Object.assign(nearCache, { loc, key, rows }); })
+      .catch(() => { Object.assign(nearCache, { loc, key, rows: nearCache.loc === loc ? nearCache.rows : [] }); })
+      .finally(() => { nearCache.busy = false; if (parseHash().name === "near" || !location.hash || location.hash === "#/") render({ keepScroll: true }); });
+  }
+  return nearCache.loc === loc ? nearCache.rows : null;
+}
+async function computeNear() {
+  const now = new Date(), nowSec = secondsOfDay(now);
+  const { lat, lon } = state.me;
+  const net = await trip.network(now);
+  const stops = nearestStops(state.stops, lat, lon, { limit: 25, maxMeters: 600 }).map(({ stop, meters }) => ({
+    stop, meters, walkSec: walkMin(meters) * 60,
+    live: stop.mode === "bus" ? arrivalsFor(stop.id, 40).filter((a) => a.age <= STALE_SEC).map((a) => ({ route: rid(a.bus.route), head: a.pattern.h, t: nowSec + a.eta, busId: a.bus.id })) : [],
+    sched: departuresAt(net, stop.id, nowSec - 60, 20).map((d) => ({ route: d.route, head: d.head, t: d.time })),
+  }));
+  const unirNear = nearestStops(state.unirStops, lat, lon, { limit: 3, maxMeters: 500 });
+  const unirLists = await Promise.allSettled(unirNear.map(({ stop }) => unir.departures(stop.code, isoDate(now))));
+  unirNear.forEach(({ stop, meters }, i) => {
+    const r = unirLists[i];
+    if (r.status !== "fulfilled") return;
+    stops.push({ stop, meters, walkSec: walkMin(meters) * 60, live: [],
+      sched: upcoming(r.value.deps, nowSec - 60, 20).map((d) => ({ route: ensureUnirRoute(state, d.line), head: d.head || `Unir ${d.line}`, t: d.t })) });
+  });
+  stops.sort((a, b) => a.meters - b.meters);
+  return nearBoard(stops, nowSec, { key: rid, limit: 10 });
+}
+const boardRow = (g, nowSec) => `<li><a class="row" href="#/stop/${encodeURIComponent(g.stop.id)}">
+    ${badge(g.route)}
+    <span class="grow"><div class="title">→ ${esc(g.head)}</div>
+      <div class="sub">${esc(g.stop.name)} · ${t("{n} min walk", { n: Math.round(g.walkSec / 60) })}</div>
+      ${g.missed ? `<div class="sub warn">${t("next one arrives before you can walk there")}</div>` : ""}</span>
+    <span class="right">${g.next[0] ? depTime(g.next[0], nowSec) : depTime(g.first, nowSec, "missed")}${thenTxt(g.next[1], nowSec)}</span>
+  </a></li>`;
 
 // ---------- addresses ----------
 const geoCache = new Map();
@@ -253,6 +272,7 @@ async function placesNear(q, lat, lon) {
   return d;
 }
 
+const ctx_PIN = () => `<span class="pin-ico">${PIN_SVG}</span>`;
 const PIN_SVG = '<svg viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 1 7 7c0 5.2-7 13-7 13S5 14.2 5 9a7 7 0 0 1 7-7Zm0 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z"/></svg>';
 const placeRow = (p) => `
   <li><button class="row" data-act="place" data-lat="${p.lat}" data-lon="${p.lon}" data-name="${esc(p.name)}" data-sub="${esc(p.sub || "")}">
@@ -284,14 +304,20 @@ function choosePlace({ lat, lon, name, sub }) {
 const HOME_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>';
 const ROUTE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 15.2V7a4 4 0 0 0-8 0v10a2 2 0 0 1-4 0V8.8a3 3 0 1 0-2 0V17a4 4 0 0 0 8 0V7a2 2 0 0 1 4 0v8.2a3 3 0 1 0 2 0Z"/></svg>';
 
-// "Go home" (when Home is saved and you're not there) and "Plan a trip"
-function quickActions() {
+// The first thing on the home page: ask the assistant, or tap an example
+const SEND_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 21 23 12 2 3v7l15 2-15 2z"/></svg>';
+function homeAsk() {
   const home = trip.places.home();
   const atHome = home && state.me && haversine(state.me.lat, state.me.lon, home.place.lat, home.place.lon) < 200;
-  return `<div class="actions quick">
-    ${home && !atHome ? `<a class="btn" href="${trip.tripHash({ from: "me", to: encodePlace(home.place) })}">${HOME_SVG} ${t("Go home")}</a>` : ""}
-    <a class="btn ghost" href="#/trip">${ROUTE_SVG} ${t("Plan a trip")}</a>
-  </div>`;
+  const chip = (q) => `<button class="ask-chip" data-act="home-ask" data-q="${esc(q)}">${esc(q)}</button>`;
+  return `<form id="home-ask" class="home-ask" autocomplete="off">
+      <input id="home-ask-input" type="text" maxlength="1000" enterkeyhint="send" placeholder="${t("Ask anything…")}" aria-label="${t("Ask the assistant")}">
+      <button type="submit" aria-label="${t("Send")}">${SEND_SVG}</button>
+    </form>
+    <div class="ask-chips">
+      ${home && !atHome ? `<a class="ask-chip strong" href="${trip.tripHash({ from: "me", to: encodePlace(home.place) })}">${HOME_SVG} ${t("Go home")}</a>` : ""}
+      ${chip(t("Next bus near me?"))}${chip(t("Nearest pharmacy to me?"))}${chip(t("How do I get to the airport?"))}
+    </div>`;
 }
 
 // Metro station: timetable departures (no live data for the Metro)
@@ -326,6 +352,24 @@ function metroStop(s) {
       <a class="btn" href="${trip.tripHash({ from: "me", to: `stop:${s.id}` })}">${ROUTE_SVG} ${t("Directions to here")}</a>
       <a class="btn ghost mapbtn" href="#/map?stop=${encodeURIComponent(s.id)}">${t("Show on map")}</a></div>
     <p class="note">${t("Metro times are from the published timetable; there is no live Metro data.")}</p>`;
+}
+
+// STCP stop (and the same stop across the street): timetable departures, refreshed every minute
+const stcpDeps = new Map(); // ids -> {at, list} | "loading"
+function stcpSched(group) {
+  const key = group.map((x) => x.id).join("|");
+  const c = stcpDeps.get(key);
+  if (!c || (c !== "loading" && Date.now() - c.at > 60000)) {
+    stcpDeps.set(key, "loading");
+    const now = new Date();
+    trip.network(now).then((net) => {
+      const nowSec = secondsOfDay(now);
+      const list = group.flatMap((x) => departuresAt(net, x.id, nowSec - 60, 20)).map((d) => ({ route: d.route, head: d.head, t: d.time }));
+      stcpDeps.set(key, { at: Date.now(), list });
+    }).catch(() => stcpDeps.set(key, { at: Date.now(), list: [] }))
+      .finally(() => render({ keepScroll: true }));
+  }
+  return c && c !== "loading" ? c.list : null;
 }
 
 // Unir stop: timetable departures from the AMP service (no live Unir data)
@@ -369,36 +413,33 @@ function unirStop(s) {
 const views = {
   near() {
     const favs = [...state.favs].map((id) => state.stopById.get(id)).filter(Boolean);
-    const favHtml = favs.length ? `<h2>${t("Favourite stops")}</h2><ul class="card list">${favs.map(stopRow).join("")}</ul>` : "";
+    const favHtml = favs.length ? `<h2>${t("Favourite stops")}</h2><ul class="card list">${favs.map((f) => stopRow(f)).join("")}</ul>` : "";
     if (!state.me) {
-      return quickActions() + `<div class="hero"><p>${t("See the buses coming to stops around you.")}</p>
-        <div class="actions" style="justify-content:center">
-          <button class="btn" data-act="locate">${t("Use my location")}</button>
-          <a class="btn ghost" href="#/place">${t("Enter an address")}</a>
-        </div>
-        ${state.geoNote ? `<p class="note">${esc(geoNoteText())}</p>` : ""}
-        <p class="note">${t("Or search for a line or stop above.")}</p></div>` + favHtml;
+      return homeAsk() + `<div class="card hero">
+        <p>${t("See what's leaving from the stops around you.")}</p>
+        <button class="btn" data-act="locate">${t("Use my location")}</button>
+        <a class="link" href="#/place">${t("or type an address")}</a>
+        ${state.geoNote ? `<p class="note">${esc(geoNoteText())}</p>` : ""}</div>` + favHtml;
     }
     const where = state.me.manual
       ? t("Near {place}", { place: esc(state.me.label && state.me.label !== "picked on map" ? state.me.label : t("the spot you picked")) })
-      : t("Near you (GPS ±{m} m)", { m: Math.round(state.me.accuracy) });
-    const board = departureBoard();
-    const near = [...nearestStops(state.stops, state.me.lat, state.me.lon, { limit: 8, maxMeters: 900 }),
+      : t("Near you");
+    const nowSec = secondsOfDay(new Date());
+    const rows = nearRows();
+    const near = groupByName([...nearestStops(state.stops, state.me.lat, state.me.lon, { limit: 12, maxMeters: 900 }),
       ...nearestStops(state.unirStops, state.me.lat, state.me.lon, { limit: 4, maxMeters: 900 })]
-      .sort((a, b) => a.meters - b.meters).slice(0, 10);
-    return `
-      <div class="locbar"><span>${where}</span>
-        <a href="#/place">${t("Change")}</a></div>
+      .sort((a, b) => a.meters - b.meters), norm, (a, b) => haversine(a.lat, a.lon, b.lat, b.lon)).slice(0, 6);
+    return homeAsk() + `
+      <div class="locbar"><span>${ctx_PIN()} ${where}</span><a href="#/place">${t("Change")}</a></div>
       ${state.geoNote ? `<p class="note">${esc(geoNoteText())}</p>` : ""}
-      ${quickActions()}
-      <h2>${LIVE_()} ${t("Leaving near you")}</h2>
-      ${board.length ? `<ul class="card list">${board.map(boardRow).join("")}</ul>`
-        : `<div class="card empty">${t("No live buses heading to stops within 600 m right now.")}</div>`}
+      <h2>${t("Next departures near you")}</h2>
+      ${rows === null ? `<div class="skeleton"></div>` : rows.length ? `<ul class="card list">${rows.map((g) => boardRow(g, nowSec)).join("")}</ul>`
+        : `<div class="card empty">${t("No departures from stops within 600 m in the next hours.")}</div>`}
       ${favHtml}
       <h2>${t("Closest stops")}</h2>
-      ${near.length ? `<ul class="card list">${near.map(({ stop }) => stopRow(stop)).join("")}</ul>`
+      ${near.length ? `<ul class="card list">${near.map((g) => stopRow(g.stops[0], g.stops)).join("")}</ul>`
         : `<div class="card empty">${t("No STCP, Metro or Unir stops within 900 m of this location.")}</div>`}
-      <p class="note">${LIVE_()} ${t("= live GPS position. Times are estimates. Not every bus reports its position.")}</p>`;
+      <p class="note">${LIVE_()} ${t("= live (bus GPS). Other times are from the timetable.")}</p>`;
   },
 
   lines() {
@@ -406,21 +447,14 @@ const views = {
     for (const b of state.buses) if (ago(b.ts) <= STALE_SEC) counts.set(rid(b.route), (counts.get(rid(b.route)) || 0) + 1);
     const cell = (r) => {
       const n = counts.get(r.id) || 0;
-      return `<a class="linecell ${n ? "" : "off"}" href="#/line/${encodeURIComponent(r.id)}">${badge(r.id)}
-        <span class="grow"><div class="sub">${esc(r.long)}</div>
-        <div class="sub">${n ? `${LIVE_()}<b>${t("{n} live", { n })}</b>` : t("no live buses")}</div></span></a>`;
+      return `<a class="linecell" href="#/line/${encodeURIComponent(r.id)}">${badge(r.id)}
+        <span class="grow"><div class="sub">${esc(r.long)}</div>${n ? `<div class="sub">${LIVE_()}<b>${t("{n} live", { n })}</b></div>` : ""}</span></a>`;
     };
     const buses = state.routeList.filter((r) => r.mode !== "metro");
     const metro = state.routeList.filter((r) => r.mode === "metro");
-    const live = buses.filter((r) => counts.get(r.id));
-    const idle = buses.filter((r) => !counts.get(r.id));
-    const metroCell = (r) => `<a class="linecell" href="#/line/${encodeURIComponent(r.id)}">${badge(r.id)}
-        <span class="grow"><div class="sub">${esc(r.long)}</div><div class="sub">${t("Metro · timetable")}</div></span></a>`;
-    return `${metro.length ? `<h2><span class="metro-m small" aria-hidden="true">M</span> Metro</h2><div class="linegrid">${metro.map(metroCell).join("")}</div>` : ""}
-      <h2>${LIVE_()} ${t("Running now · {n} bus lines", { n: live.length })}</h2>
-      ${live.length ? `<div class="linegrid">${live.map(cell).join("")}</div>` : `<div class="card empty">${t("No buses are reporting right now.")}</div>`}
-      <h2>${t("No live buses right now")}</h2><div class="linegrid">${idle.map(cell).join("")}</div>
-      <p class="note">${t("Night lines (M) and some lines don't report live positions.")}</p>`;
+    return `${metro.length ? `<h2><span class="metro-m small" aria-hidden="true">M</span> Metro</h2><div class="linegrid">${metro.map(cell).join("")}</div>` : ""}
+      <h2>${t("STCP buses")}</h2><div class="linegrid">${buses.map(cell).join("")}</div>
+      <p class="note">${t("Unir lines: open a Unir stop (search its name) to see its timetable.")}</p>`;
   },
 
   stop(id) {
@@ -428,29 +462,27 @@ const views = {
     if (!s) return `<div class="empty">${t("Unknown stop.")}</div>`;
     if (s.mode === "metro") return metroStop(s);
     if (s.mode === "unir") return unirStop(s);
-    const arr = arrivalsFor(id);
-    const heads = new Map();
-    for (const r of s.routes) {
-      for (const p of state.patternsByRoute.get(r) || []) {
-        const ix = p.stopIdx.get(id);
-        if (ix && ix.some((i) => i < p.stops.length - 1)) heads.set(`${r}|${p.h}`, { r, h: p.h, d: p.d });
-      }
-    }
+    const group = sameStop(s); // both sides of the street
+    const nowSec = secondsOfDay(new Date());
+    const live = group.flatMap((x) => arrivalsFor(x.id, 20)).filter((a) => a.age <= STALE_SEC * 2)
+      .map((a) => ({ route: rid(a.bus.route), head: a.pattern.h, t: nowSec + a.eta, busId: a.bus.id }));
+    const sched = stcpSched(group);
+    const deps = sched === null && !live.length ? null : mergeDepartures(live, sched || [], rid).filter((d) => d.t >= nowSec - 60).slice(0, 14);
     const fav = state.favs.has(id);
     return `
       <div class="titlebar"><h1>${esc(s.name)}</h1>
         <button class="star ${fav ? "on" : ""}" data-act="fav" data-id="${esc(id)}" aria-label="${fav ? t("Remove from favourites") : t("Add to favourites")}">${STAR_SVG}</button></div>
-      <div class="meta">${t("Stop {code} · zone {zone}", { code: esc(s.code), zone: esc(s.zone || "–") })}</div>
-      ${state.me ? `<div class="meta" style="margin-top:4px">${t(state.me.manual ? "{walk} from your spot" : "{walk} from you", { walk: walkInfo(s) })}</div>` : ""}
-      <h2>${LIVE_()} ${t("Live arrivals")}</h2>
-      <ul class="card list">${arr.length ? arr.map(arrivalRow).join("") : `<li class="empty">${t("No tracked buses heading here right now.")}</li>`}</ul>
-      <h2>${t("Lines at this stop")}</h2>
-      <ul class="card list">${[...heads.values()].map(({ r, h, d }) => `
-        <li><a class="row" href="#/line/${encodeURIComponent(r)}/${d}">${badge(r)}<span class="grow"><div class="title">→ ${esc(h)}</div></span><span class="sub">${busesOn(r).length ? `${LIVE_()}${t("{n} live", { n: busesOn(r).length })}` : t("not live")}</span></a></li>`).join("")}</ul>
+      <div class="meta">${state.me ? walkInfo(s) : t("STCP stop")}${s.zone ? t(" · zone {zone}", { zone: esc(s.zone) }) : ""}</div>
+      ${lineChips(group.flatMap((x) => x.routes), 12)}
+      <h2>${t("Next departures")}</h2>
+      <ul class="card list">${deps === null ? `<li class="empty">${t("Loading timetable…")}</li>` : deps.length ? deps.map((d) => `
+        <li><a class="row" href="${d.busId ? `#/bus/${encodeURIComponent(d.busId)}` : `#/line/${encodeURIComponent(d.route)}`}">${badge(d.route)}
+          <span class="grow"><div class="title">→ ${esc(d.head)}</div><div class="sub">${d.live ? t("live") : trip.clock(d.t)}</div></span>
+          <span class="right">${depTime(d, nowSec)}</span></a></li>`).join("") : `<li class="empty">${t("No more departures today.")}</li>`}</ul>
       <div class="actions">
         <a class="btn" href="${trip.tripHash({ from: "me", to: `stop:${id}` })}">${ROUTE_SVG} ${t("Directions to here")}</a>
         <a class="btn ghost mapbtn" href="#/map?stop=${encodeURIComponent(id)}">${t("Show on map")}</a></div>
-      <p class="note">${t("Times are estimates from live GPS and scheduled travel times. Not every bus reports its position.")}</p>`;
+      <p class="note">${LIVE_()} ${t("= live (bus GPS). Other times are from the timetable.")}</p>`;
   },
 
   line(id, dirArg) {
@@ -526,7 +558,7 @@ const views = {
     const places = placesSection(q);
     if (!routes.length && !stops.length && !places) return `<div class="empty">${t("Nothing matches “{q}”.", { q: esc(q) })}</div>`;
     return `${routes.length ? `<h2>${t("Lines")}</h2><ul class="card list">${routes.map((r) => `
-        <li><a class="row" href="#/line/${encodeURIComponent(r.id)}">${badge(r.id)}<span class="grow"><div class="title">${esc(r.long)}</div><div class="sub">${t("{n} live", { n: busesOn(r.id).length })}</div></span></a></li>`).join("")}</ul>` : ""}
+        <li><a class="row" href="#/line/${encodeURIComponent(r.id)}">${badge(r.id)}<span class="grow"><div class="title">${esc(r.long)}</div>${busesOn(r.id).length ? `<div class="sub">${LIVE_()}${t("{n} live", { n: busesOn(r.id).length })}</div>` : ""}</span></a></li>`).join("")}</ul>` : ""}
       ${stops.length ? `<h2>${t("Stops")}</h2><ul class="card list">${stops.map((s) => stopRow(s)).join("")}</ul>` : ""}
       ${places}`;
   },
@@ -670,6 +702,7 @@ $("view").addEventListener("click", (e) => {
   if (ask.onClick(e)) return;
   if (trip.onClick(e)) return;
   const act = el.dataset.act;
+  if (act === "home-ask") { askFromHome(el.dataset.q); return; }
   if (act === "locate") locate();
   if (act === "place") choosePlace({ lat: +el.dataset.lat, lon: +el.dataset.lon, name: el.dataset.name, sub: el.dataset.sub });
   if (act === "clear-recents") { store.set("recentPlaces", []); render(); }
@@ -683,7 +716,16 @@ $("view").addEventListener("click", (e) => {
 });
 
 $("view").addEventListener("change", (e) => trip.onChange(e));
-$("view").addEventListener("submit", (e) => { if (!ask.onSubmit(e)) trip.onSubmit(e); });
+function askFromHome(q) {
+  q = String(q || "").trim();
+  if (!q) return;
+  location.hash = "#/ask";
+  ask.ask(q);
+}
+$("view").addEventListener("submit", (e) => {
+  if (e.target.id === "home-ask") { e.preventDefault(); askFromHome($("home-ask-input")?.value); return; }
+  if (!ask.onSubmit(e)) trip.onSubmit(e);
+});
 let addrTimer;
 $("view").addEventListener("input", (e) => {
   if (ask.onInput(e) || trip.onInput(e)) return;
