@@ -202,6 +202,20 @@ for (const width of [360, 390]) {
     assert(await page.locator(".msg").count() === 0, "messages left after New chat");
   });
 
+  await check(`${P} home: one box to type in; a stop name shows the stop right away`, async () => {
+    await go("#/");
+    assert(!(await page.locator("#q").isVisible()), "header search shown on home");
+    await page.locator("#home-ask-input").fill("bolh");
+    await page.locator('#home-matches a[href^="#/stop/"]').first().waitFor({ timeout: 3000 });
+    await page.locator("#home-ask-input").fill("");
+    await go("#/lines");
+    assert(await page.locator("#q").isVisible(), "header search hidden on Lines");
+    const unir = page.locator('.linecell[href^="#/line/U"]');
+    assert(await unir.count() > 50, "no Unir lines on Lines");
+    await unir.first().tap();
+    await page.locator('a.row[href^="#/stop/U%3A"]').first().waitFor({ timeout: 3000 });
+  });
+
   await check(`${P} home: typing in the Ask box opens the chat and asks`, async () => {
     await go("#/");
     await page.locator("#home-ask-input").fill("When is the next bus at Bolhão?");

@@ -41,6 +41,11 @@ export const MONTHS = {
 export const months = () => MONTHS[lang];
 
 export const PT = {
+  "Unir buses": "Autocarros Unir",
+  "Timetable only: open a stop to see when the bus passes.": "Só horários: abra uma paragem para ver quando passa o autocarro.",
+  "Open a stop to see when this bus passes.": "Abra uma paragem para ver quando passa este autocarro.",
+  "Stops, closest first": "Paragens, a mais perto primeiro",
+  "+{n} more stops": "+{n} paragens",
   "Live · {time}": "Em direto · {time}",
   "Metro station": "Estação de metro",
   "Unir stop": "Paragem Unir",

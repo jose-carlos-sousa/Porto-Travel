@@ -33,6 +33,11 @@ export function addUnirToState(state, data) {
   state.unirStops = stops;
   for (const s of stops) state.stopById.set(s.id, s);
   for (const l of lines) ensureUnirRoute(state, l);
+  // for the Lines tab: every Unir line with its stops (unordered: AMP publishes no route sequence)
+  const byLine = new Map(lines.map((l) => [unirRouteId(l), []]));
+  for (const s of stops) for (const r of s.routes) byLine.get(r)?.push(s);
+  state.unirLines = lines.map((l) => ({ ...unirRoute(l), stops: byLine.get(unirRouteId(l)) }))
+    .sort((a, b) => a.short.localeCompare(b.short, "pt", { numeric: true }));
   return stops.length;
 }
 

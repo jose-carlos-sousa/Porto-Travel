@@ -314,6 +314,7 @@ function homeAsk() {
       <input id="home-ask-input" type="text" maxlength="1000" enterkeyhint="send" placeholder="${t("Ask anything…")}" aria-label="${t("Ask the assistant")}">
       <button type="submit" aria-label="${t("Send")}">${SEND_SVG}</button>
     </form>
+    <div id="home-matches"></div>
     <div class="ask-chips">
       ${home && !atHome ? `<a class="ask-chip strong" href="${trip.tripHash({ from: "me", to: encodePlace(home.place) })}">${HOME_SVG} ${t("Go home")}</a>` : ""}
       ${chip(t("Next bus near me?"))}${chip(t("Nearest pharmacy to me?"))}${chip(t("How do I get to the airport?"))}
@@ -352,6 +353,21 @@ function metroStop(s) {
       <a class="btn" href="${trip.tripHash({ from: "me", to: `stop:${s.id}` })}">${ROUTE_SVG} ${t("Directions to here")}</a>
       <a class="btn ghost mapbtn" href="#/map?stop=${encodeURIComponent(s.id)}">${t("Show on map")}</a></div>
     <p class="note">${t("Metro times are from the published timetable; there is no live Metro data.")}</p>`;
+}
+
+// Unir line: the stops it serves (AMP publishes no stop order), closest first when we know where you are
+function unirLine(r) {
+  const line = state.unirLines?.find((x) => x.id === r.id);
+  const stops = line?.stops || [];
+  const list = state.me
+    ? nearestStops(stops, state.me.lat, state.me.lon, { limit: stops.length, maxMeters: 1e9 }).map((x) => x.stop)
+    : [...stops].sort((a, b) => a.name.localeCompare(b.name, "pt"));
+  return `<div class="titlebar"><h1>${badge(r.id)} Unir ${esc(r.short)}</h1></div>
+    <p class="meta">${tn(stops.length, "{n} stop", "{n} stops")} · ${t("timetable only")}</p>
+    <p class="note">${t("Open a stop to see when this bus passes.")}</p>
+    <h2>${state.me ? t("Stops, closest first") : t("Stops")}</h2>
+    <ul class="card list">${list.slice(0, 80).map((s) => `<li><a class="row" href="#/stop/${encodeURIComponent(s.id)}">${kindIcon(s)}<span class="grow"><div class="title">${esc(s.name)}</div>${state.me ? `<div class="sub">${walkInfo(s)}</div>` : ""}</span></a></li>`).join("")}</ul>
+    ${list.length > 80 ? `<p class="note">${t("+{n} more stops", { n: list.length - 80 })}</p>` : ""}`;
 }
 
 // STCP stop (and the same stop across the street): timetable departures, refreshed every minute
@@ -454,7 +470,10 @@ const views = {
     const metro = state.routeList.filter((r) => r.mode === "metro");
     return `${metro.length ? `<h2><span class="metro-m small" aria-hidden="true">M</span> Metro</h2><div class="linegrid">${metro.map(cell).join("")}</div>` : ""}
       <h2>${t("STCP buses")}</h2><div class="linegrid">${buses.map(cell).join("")}</div>
-      <p class="note">${t("Unir lines: open a Unir stop (search its name) to see its timetable.")}</p>`;
+      ${state.unirLines?.length ? `<h2><span class="unir-u small" aria-hidden="true">U</span> ${t("Unir buses")}</h2>
+      <p class="note">${t("Timetable only: open a stop to see when the bus passes.")}</p>
+      <div class="linegrid">${state.unirLines.map((r) => `<a class="linecell" href="#/line/${encodeURIComponent(r.id)}">${badge(r.id)}
+        <span class="grow"><div class="sub">${tn(r.stops.length, "{n} stop", "{n} stops")}</div></span></a>`).join("")}</div>` : ""}`;
   },
 
   stop(id) {
@@ -488,6 +507,7 @@ const views = {
   line(id, dirArg) {
     const r = routeOf(id);
     if (!r) return `<div class="empty">${t("Unknown line.")}</div>`;
+    if (r.mode === "unir") return unirLine(r);
     const pats = state.patternsByRoute.get(r.id) || [];
     const main = {}; // most frequent pattern per direction
     for (const p of pats) if (!main[p.d] || p.n > main[p.d].n) main[p.d] = p;
@@ -550,7 +570,7 @@ const views = {
 
   search(q) {
     const n = norm(q.replace(/^(linha|line)\s+/i, ""));
-    const routes = state.routeList.filter((r) => norm(r.short).startsWith(n) || norm(r.long).includes(n)).slice(0, 8);
+    const routes = [...state.routeList, ...(state.unirLines || [])].filter((r) => norm(r.short).startsWith(n) || norm(r.long).includes(n)).slice(0, 8);
     const stops = n.length < 2 ? [] : [...state.stops, ...state.unirStops]
       .filter((s) => norm(s.name).includes(n) || norm(s.code || "").startsWith(n))
       .sort((a, b) => (norm(a.name).startsWith(n) ? 0 : 1) - (norm(b.name).startsWith(n) ? 0 : 1) || (a.mode === "unir") - (b.mode === "unir"))
@@ -626,6 +646,11 @@ function render({ keepScroll = false } = {}) {
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
   $("back").hidden = !(["stop", "line", "bus", "place"].includes(name) || (name === "trip" && args.length));
+  // home and Ask have their own box: one place to type per screen
+  const noSearch = name === "near" || name === "ask";
+  document.querySelector(".toprow .search").hidden = noSearch;
+  document.querySelector(".toprow").hidden = noSearch && $("back").hidden;
+  if (noSearch && state.query) { state.query = ""; $("q").value = ""; }
 
   const mapOnly = !desktop.matches && name === "map" && !state.query;
   $("map").hidden = !(mapOnly || desktop.matches);
@@ -716,6 +741,23 @@ $("view").addEventListener("click", (e) => {
 });
 
 $("view").addEventListener("change", (e) => trip.onChange(e));
+// typing a line number or stop name in the home box: show them right away
+function homeMatches(q) {
+  const n = norm(q.trim().replace(/^(linha|line)\s+/i, ""));
+  if (!n || q.length > 40) return "";
+  const routes = [...state.routeList, ...(state.unirLines || [])].filter((r) => norm(r.short) === n || (n.length >= 3 && norm(r.short).startsWith(n))).slice(0, 2);
+  const seen = new Set();
+  const MODE = { metro: 0, bus: 1, unir: 2 };
+  const rank = (s) => (norm(s.name) === n ? 0 : norm(s.name).startsWith(n) ? 3 : 6) + (MODE[s.mode] ?? 2);
+  const stops = n.length < 3 ? [] : [...state.stops, ...state.unirStops]
+    .filter((s) => norm(s.name).includes(n))
+    .sort((a, b) => rank(a) - rank(b))
+    .filter((s) => { const k = `${norm(s.name)}|${s.mode}`; if (seen.has(k)) return false; seen.add(k); return true; })
+    .slice(0, 3);
+  if (!routes.length && !stops.length) return "";
+  return `<ul class="card list matches">${routes.map((r) => `<li><a class="row" href="#/line/${encodeURIComponent(r.id)}">${badge(r.id)}<span class="grow"><div class="title">${esc(r.long)}</div></span></a></li>`).join("")}
+    ${stops.map((s) => `<li><a class="row" href="#/stop/${encodeURIComponent(s.id)}">${kindIcon(s)}<span class="grow"><div class="title">${esc(s.name)}</div><div class="sub">${kindName(s)}</div></span></a></li>`).join("")}</ul>`;
+}
 function askFromHome(q) {
   q = String(q || "").trim();
   if (!q) return;
@@ -728,6 +770,7 @@ $("view").addEventListener("submit", (e) => {
 });
 let addrTimer;
 $("view").addEventListener("input", (e) => {
+  if (e.target.id === "home-ask-input") { $("home-matches").innerHTML = homeMatches(e.target.value); return; }
   if (ask.onInput(e) || trip.onInput(e)) return;
   if (e.target.id !== "addr") return;
   clearTimeout(addrTimer);

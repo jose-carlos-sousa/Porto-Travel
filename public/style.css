@@ -207,7 +207,7 @@ h2 {
   display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; flex: none;
   background: #1e3a8a; color: #fff; font-weight: 800; font-size: 15px; font-family: inherit;
 }
-.metro-m.small { width: 18px; height: 18px; font-size: 11px; }
+.metro-m.small, .unir-u.small { width: 18px; height: 18px; font-size: 11px; vertical-align: -3px; }
 h1 .metro-m { width: 30px; height: 30px; }
 .metro-lines { gap: 6px; }
 .metro-lines .badge { min-width: 30px; height: 22px; font-size: 12px; }
@@ -406,3 +406,6 @@ h1 .unir-u { width: 30px; height: 30px; }
 .sub.warn { color: #b45309; }
 .skeleton { height: 120px; border-radius: 14px; background: linear-gradient(90deg, #f1f5f9, #e2e8f0, #f1f5f9); background-size: 200% 100%; animation: sk 1.2s infinite; }
 @keyframes sk { to { background-position: -200% 0; } }
+.toprow[hidden], .search[hidden] { display: none; }
+.matches { margin: -4px 0 10px; }
+.matches .row { padding-top: 10px; padding-bottom: 10px; }
