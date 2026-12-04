@@ -22,6 +22,9 @@ export function departureSummary(r, maxGroups = 3, perGroup = 2) {
   return [...groups.values()].map((g) => `${g.line}${g.head ? ` → ${g.head}` : ""} ${g.times.join(", ")}`).join(" · ");
 }
 
+// the lookups say "My location" in English; show it in the app's language
+const placeName = (n) => (n === "My location" ? t("My location") : n);
+
 const fmtM = (m) => (m < 1000 ? `${m} m` : `${(m / 1000).toFixed(1)} km`);
 
 /** toolResults: [{ name, args, result }] -> up to 5 cards { kind, link, title, sub, lines, live? } */
@@ -31,7 +34,7 @@ export function cardsFrom(toolResults) {
     if (!r || r.error) continue;
     if (name === "plan_trip") {
       for (const o of (r.options || []).slice(0, 3)) {
-        cards.push({ kind: "trip", link: o.link, title: `${r.from} → ${r.to}`, sub: `${o.label ? `${t(o.label)} · ` : ""}${o.depart}–${o.arrive} · ${o.minutes} min`,
+        cards.push({ kind: "trip", link: o.link, title: `${placeName(r.from)} → ${placeName(r.to)}`, sub: `${o.label ? `${t(o.label)} · ` : ""}${o.depart}–${o.arrive} · ${o.minutes} min`,
           lines: o.legs.filter((l) => l.type === "ride").map((l) => l.line), live: !!o.firstRideLive });
       }
     } else if (name === "next_departures") {

@@ -101,7 +101,7 @@ export async function handlePlaces(url, ctx, { json, fetchFn = fetch, cache = gl
     return json({ error: "bad_request" }, 400);
   }
   const rl = +lat.toFixed(3), rn = +lon.toFixed(3); // ~100 m: nearby asks share the cache
-  const key = new Request(`https://cache.internal/api/places?q=${encodeURIComponent(normText(q))}&lat=${rl}&lon=${rn}`);
+  const key = new Request(`https://cache.internal/api/places?v=2&q=${encodeURIComponent(normText(q))}&lat=${rl}&lon=${rn}`);
   const hit = cache && (await cache.match(key));
   if (hit) return hit;
 

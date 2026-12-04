@@ -2,7 +2,20 @@
 
 Live map of STCP buses in Porto, with nearby stops and arrival estimates, and a
 trip planner for buses + Metro do Porto ("FEUP → home", up to 2 changes).
+Unir (AMP) buses are included by timetable (no live data for them), and the trip planner
+uses STCP and Metro.
 It runs as a Cloudflare Worker and serves a static PWA from `public/`.
+
+**Ask in plain words, in Portuguese or English.** The assistant answers from the app's own
+timetables, live buses, trip planner and OpenStreetMap, and every answer ends in cards you
+can tap to check it.
+
+| Getting there | Places nearby | Next departures (EN) | Home screen |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/screenshots/ask-trip.png" width="200" alt="Asking 'Como vou para o aeroporto?' gives the fastest Metro D then E trip, a bus option and the walking-light option, with times"> | <img src="docs/screenshots/ask-places.png" width="200" alt="Asking for the nearest pharmacy lists three pharmacies with distance and walking time, plus tappable cards"> | <img src="docs/screenshots/ask-departures-en.png" width="200" alt="Asking 'When's the next 204 at FEUP?' lists the next departures in both directions, marked as timetable times"> | <img src="docs/screenshots/home.png" width="200" alt="Home screen: an Ask box with example questions, then the next departures from stops near you"> |
+
+The home screen puts the Ask box first, then what is leaving from the stops around you
+(live where buses report GPS, timetable otherwise). Portuguese is the default; PT | EN switches.
 
 ## Run it
 
@@ -30,7 +43,7 @@ then says "Timetables from <month>; times may have changed".
 A chat where people ask things like "next 204 at Bolhão?" or "FEUP to Ribeira after 23:00?".
 It uses DeepSeek V4.1 Flash (`deepseek-v4.1-flash`) through [OpenCode](https://opencode.ai)
 and answers from the app's own data: the model calls lookup tools (`search_places`, `plan_trip`,
-`next_departures`, `line_info`, `nearby_stops`, `user_context`), which run **in the browser** on
+`next_departures`, `line_info`, `nearby_stops`, `find_places`, `user_context`), which run **in the browser** on
 the same timetables, live buses and trip planner as the rest of the app. The Worker only relays
 each model call. Cards under an answer come from the lookups, not the model's text, and times or
 line names in an answer that don't appear in the lookups get a "Check the details" note.

@@ -194,7 +194,7 @@ export function createAgentTools(ctx) {
       const o = s.option;
       return {
         label: s.label, depart: hhmm(o.depart), arrive: hhmm(o.arrive), minutes: Math.round((o.arrive - o.depart) / 60),
-        rides: o.rides, walkMeters: Math.round(o.walkMeters), legs: o.legs.map((l) => formatLeg(l, b.label)).filter((l) => l.type === "ride" || l.meters >= 60),
+        vehicles: o.rides, changes: Math.max(0, o.rides - 1), walkMeters: Math.round(o.walkMeters), legs: o.legs.map((l) => formatLeg(l, b.label)).filter((l) => l.type === "ride" || l.meters >= 60),
         ...(o.status === "live" ? { firstRideLive: true } : {}),
         link: `${trip.tripHash(q, `/${i}`)}&k=${encodeURIComponent(s.id)}`,
       };

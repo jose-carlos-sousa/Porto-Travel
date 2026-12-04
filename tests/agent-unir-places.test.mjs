@@ -190,3 +190,12 @@ test("cardsFrom: place and Unir cards", () => {
   ]);
   assert.deepEqual(cards.map((c) => c.sub), ["Rua X · 1.2 km · 16 min walk", "Unir · 2 stops · timetable only"]);
 });
+
+test("trip cards say 'My location' in the app's language", async () => {
+  const { setLang } = await import("../public/js/i18n.js");
+  const res = [{ name: "plan_trip", result: { from: "My location", to: "Aeroporto", options: [{ link: "#/trip/0", depart: "14:38", arrive: "15:28", minutes: 50, legs: [] }] } }];
+  setLang("pt", { save: false });
+  assert.equal(cardsFrom(res)[0].title, "A minha localização → Aeroporto");
+  setLang("en", { save: false });
+  assert.equal(cardsFrom(res)[0].title, "My location → Aeroporto");
+});
