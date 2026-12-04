@@ -116,10 +116,12 @@ async function refreshBuses() {
 
 function setStatus(msg, bad = false) {
   const el = $("status");
-  el.classList.toggle("stale", bad);
-  if (!msg && !state.lastUpdate) { el.innerHTML = `<span class="dot"></span>${t("Loading live buses…")}`; return; }
+  if (!msg && !state.lastUpdate) { el.classList.toggle("stale", bad); el.innerHTML = `<span class="dot"></span>${t("Loading live buses…")}`; return; }
   const time = new Date(state.lastUpdate).toLocaleTimeString("pt-PT", { hour: "2-digit", minute: "2-digit" });
-  el.innerHTML = `<span class="dot"></span>${msg ? esc(msg) : esc(t("Live · {time}", { time }))}`;
+  // only say "live" when buses are actually reporting
+  const fresh = state.buses.some((b) => ago(b.ts) <= STALE_SEC);
+  el.classList.toggle("stale", bad || (!msg && !fresh));
+  el.innerHTML = `<span class="dot"></span>${msg ? esc(msg) : esc(fresh ? t("Live · {time}", { time }) : t("No live buses right now: timetable times"))}`;
 }
 
 // ---------- arrivals ----------
@@ -138,6 +140,8 @@ function arrivalsFor(stopId, limit = 12) {
   return out.sort((a, b) => a.eta - b.eta).slice(0, limit);
 }
 
+// fleet number when the feed has one (city broker); STCP's own feed only has trip codes
+const busName = (b) => (/^\d{1,5}$/.test(String(b.id)) ? b.id : "");
 const LIVE_ = () => `<span class="live" title="${t("Live GPS position")}"></span>`;
 const etaHtml = (a, cls = "") =>
   `<span class="eta ${a.eta < 60 ? "now" : ""} ${a.age > STALE_SEC ? "old" : ""} ${cls}">${a.age > STALE_SEC ? "" : LIVE_()}${fmtEta(a.eta)}</span>`;
@@ -534,7 +538,7 @@ const views = {
     const strip = p.stops.map(([sid], i) => {
       const s = state.stopById.get(sid);
       const here = (byIdx.get(i) || []).sort((a, b) => a.along - b.along).map(({ b }) =>
-        `<li class="bus"><span class="pin">${BUS_SVG}</span><a href="#/bus/${encodeURIComponent(b.id)}">${t("Bus {id} · {ago}", { id: esc(b.id), ago: fmtAgo(ago(b.ts)) })}</a></li>`).join("");
+        `<li class="bus"><span class="pin">${BUS_SVG}</span><a href="#/bus/${encodeURIComponent(b.id)}">${busName(b) ? t("Bus {id} · {ago}", { id: esc(busName(b)), ago: fmtAgo(ago(b.ts)) }) : t("Bus · {ago}", { ago: fmtAgo(ago(b.ts)) })}</a></li>`).join("");
       return `<li class="stop"><a href="#/stop/${encodeURIComponent(sid)}">${esc(s?.name || sid)}</a></li>${here}`;
     }).join("");
     const nHere = [...byIdx.values()].reduce((a, x) => a + x.length, 0);
@@ -557,7 +561,7 @@ const views = {
     const next = m ? nextStops(m, 8, age) : [];
     return `
       <div class="titlebar"><h1>${badge(b.route)} ${m ? `→ ${esc(m.p.h)}` : ""}</h1></div>
-      <div class="meta">${t("Bus {id}", { id: esc(b.id) })} · ${b.speed != null ? `${Math.round(b.speed)} km/h · ` : ""}${t("position {ago}", { ago: fmtAgo(age) })}</div>
+      <div class="meta">${busName(b) ? `${t("Bus {id}", { id: esc(busName(b)) })} · ` : ""}${b.speed != null ? `${Math.round(b.speed)} km/h · ` : ""}${t("position {ago}", { ago: fmtAgo(age) })}</div>
       <h2>${t("Next stops")}</h2>
       <ul class="card list">${next.length ? next.map((n) => {
         const s = state.stopById.get(n.id);

@@ -7,9 +7,10 @@ import { slimSpot } from "./sharing.js";
 import { handleAgent } from "./agent/handler.js";
 import { handleUnir } from "./unir.js";
 import { handlePlaces } from "./places.js";
+import { fetchStcpBuses } from "./stcp-live.js";
 export { AgentQuota } from "./agent/quota.js";
 
-const BUS_TTL = 10; // seconds; vehicles report roughly every 15–30 s
+const BUS_TTL = 15; // seconds; vehicles report roughly every 15–30 s, and STCP asks for light use
 const SHARING_TTL = 60;
 
 const CORS = {
@@ -70,17 +71,20 @@ async function fetchBuses(ctx) {
   const hit = await cache.match(key);
   if (hit) return hit;
 
-  const url = `${BROKER}?q=vehicleType==bus&limit=1000`;
-  const r = await brokerFetch(url);
-  if (!r.ok) return json({ error: `Upstream ${r.status}` }, 502);
-
-  const entities = await r.json();
-  const buses = entities
-    .map(slimBus)
-    .filter((b) => Number.isFinite(b.lat) && Number.isFinite(b.lon));
+  // STCP's own feed first (it's what stcp.pt's map uses); the city's broker if that fails
+  let buses, source;
+  try {
+    buses = await fetchStcpBuses();
+    source = "stcp";
+  } catch {
+    const r = await brokerFetch(`${BROKER}?q=vehicleType==bus&limit=1000`);
+    if (!r.ok) return json({ error: `Upstream ${r.status}` }, 502);
+    buses = (await r.json()).map(slimBus).filter((b) => Number.isFinite(b.lat) && Number.isFinite(b.lon));
+    source = "fiware";
+  }
 
   const res = json(
-    { updatedAt: new Date().toISOString(), count: buses.length, buses },
+    { updatedAt: new Date().toISOString(), source, count: buses.length, buses },
     200,
     { "Cache-Control": `public, max-age=${BUS_TTL}` }
   );
