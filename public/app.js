@@ -360,7 +360,7 @@ function unirLine(r) {
   const line = state.unirLines?.find((x) => x.id === r.id);
   const stops = line?.stops || [];
   const list = state.me
-    ? nearestStops(stops, state.me.lat, state.me.lon, { limit: stops.length, maxMeters: 1e9 }).map((x) => x.stop)
+    ? stops.map((s) => [s, haversine(state.me.lat, state.me.lon, s.lat, s.lon)]).sort((a, b) => a[1] - b[1]).map((x) => x[0])
     : [...stops].sort((a, b) => a.name.localeCompare(b.name, "pt"));
   return `<div class="titlebar"><h1>${badge(r.id)} Unir ${esc(r.short)}</h1></div>
     <p class="meta">${tn(stops.length, "{n} stop", "{n} stops")} · ${t("timetable only")}</p>

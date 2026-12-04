@@ -214,6 +214,7 @@ for (const width of [360, 390]) {
     assert(await unir.count() > 50, "no Unir lines on Lines");
     await unir.first().tap();
     await page.locator('a.row[href^="#/stop/U%3A"]').first().waitFor({ timeout: 3000 });
+    assert(await page.locator('a.row[href^="#/stop/U%3A"]').count() > 20, "Unir line page lists only nearby stops");
   });
 
   await check(`${P} home: typing in the Ask box opens the chat and asks`, async () => {
