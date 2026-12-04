@@ -1,0 +1,6 @@
+node_modules/
+.wrangler/
+.dev.vars
+public/vendor/
+.superpowers/
+e2e-out/

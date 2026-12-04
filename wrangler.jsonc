@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "porto-travel",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // /api/* goes to the Worker first; everything else is served as static files.
+    "run_worker_first": ["/api/*"]
+  },
+  "observability": { "enabled": true },
+  // Travel assistant (Ask tab). The API key is a secret: `wrangler secret put OPENCODE_API_KEY`
+  // (locally: OPENCODE_API_KEY=... in .dev.vars). Limits count model calls; one question is usually 2–4.
+  "vars": {
+    // how model calls are paid: "zen" = pay per request from OpenCode Console credit (for a public site),
+    // "go" = the OpenCode Go subscription (meant for coding agents; fine for local testing)
+    "OPENCODE_PLAN": "go",
+    "AGENT_DAILY_PER_VISITOR": "400",
+    "AGENT_PER_MINUTE": "12",
+    "AGENT_DAILY_GLOBAL": "6000",
+    // extra origins allowed to call /api/agent, comma-separated (e.g. "capacitor://localhost")
+    "AGENT_ALLOWED_ORIGINS": ""
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "AGENT_QUOTA", "class_name": "AgentQuota" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AgentQuota"] }]
+}

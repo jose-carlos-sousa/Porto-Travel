@@ -1,0 +1,6 @@
+# Copy to .dev.vars (git-ignored) for `npm run dev`.
+# OpenCode API key for the Ask tab (https://opencode.ai). In production:
+#   npx wrangler secret put OPENCODE_API_KEY
+OPENCODE_API_KEY=
+# "go" = your OpenCode Go subscription, "zen" = pay per request from Console credit (default)
+OPENCODE_PLAN=go

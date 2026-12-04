@@ -1,0 +1,398 @@
+// The assistant's lookup tools. They run in the browser on the app's own data
+// (stops, lines, timetables, live buses, the trip planner) and return compact JSON
+// for the model, with stable ids and links into the app. Names and schemas are
+// fixed on the server in src/agent/prompt.js.
+import { departuresAt } from "./planner.js";
+import { dayTypeFor, isoDate, secondsOfDay } from "./calendar.js";
+import { encodePlace, decodePlace } from "./places.js";
+import { haversine } from "./transit.js";
+import { upcoming, ensureUnirRoute } from "./unir.js";
+
+const pad = (n) => String(n).padStart(2, "0");
+const hhmm = (sec) => { const s = ((Math.round(sec) % 86400) + 86400) % 86400; return `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}`; };
+const TIME = /^([01]?\d|2[0-3]):([0-5]\d)$/;
+const DATE = /^\d{4}-\d\d-\d\d$/;
+const ROUGH_M = 1500;
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const FEED_NAMES = { stcp: "STCP bus", metro: "Metro do Porto" };
+const ME_WORDS = new Set(["me", "here", "my location", "current location", "where i am", "aqui", "eu", "minha localizacao", "a minha localizacao", "onde estou"]);
+/** "me", "here", "my current location", "near me", "perto de mim", "user's location"… (normalized text) */
+const isMeText = (n) => ME_WORDS.has(n)
+  || /^(?:near |close to |perto de |junto a )?(?:me|mim|here|aqui)$/.test(n)
+  || /^(?:(?:the )?users?'?s? |my |a minha |minha |o meu |meu )?(?:current |actual |atual )?(?:location|position|localizacao|posicao)(?: atual| actual)?$/.test(n);
+const walkMin = (m) => Math.max(1, Math.round((m * 1.25) / 80));
+const str = (v, max = 120) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+
+/**
+ * ctx: { state, trip, arrivalsFor, geocode, routeOf, rid, norm, STALE_SEC, now?,
+ *        unir? (createUnirClient), places? (async (what, lat, lon) -> /api/places answer) }
+ * trip: createTrip(...) result (planQuery, network, places, tripHash).
+ */
+export function createAgentTools(ctx) {
+  const { state, trip, norm } = ctx;
+  const now = () => (ctx.now ? ctx.now() : new Date());
+  const short = (routeId) => ctx.routeOf(routeId)?.short || String(routeId);
+  const kindOf = (s) => (s.mode === "metro" ? "station" : s.mode === "unir" ? "unir_stop" : "stop");
+  const allStops = () => (state.unirStops?.length ? [...state.stops, ...state.unirStops] : state.stops);
+  // Unir stops aren't in the trip planner's network: plan to/from their position
+  const stopRef = (s) => (s.mode === "unir" ? encodePlace({ kind: "ll", lat: s.lat, lon: s.lon, label: s.name }) : `stop:${s.id}`);
+  const linesAt = (s) => [...new Set((s.routes || []).map(short))].slice(0, 12);
+  const stopName = (id) => state.stopById.get(id)?.name || id;
+  const stopLink = (id) => `#/stop/${encodeURIComponent(id)}`;
+
+  function timetableNote() {
+    const today = isoDate(now());
+    const ended = Object.entries(state.meta?.feeds || {}).filter(([, f]) => f?.end && f.end < today);
+    if (!ended.length) return undefined;
+    return `Timetables may be out of date: ${ended.map(([k, f]) => `the ${FEED_NAMES[k] || k} timetable ended on ${f.end}`).join(" and ")}. Real times can differ; live bus times are still current.`;
+  }
+  const withNote = (o) => { const n = timetableNote(); return n ? { ...o, timetableNote: n } : o; };
+
+  // ---------- finding stops and places ----------
+  /** Stops ranked by how well their name matches: [{ stop, score }] (lower is better). */
+  function matchStops(query, limit = 8) {
+    const q = norm(query.trim());
+    if (!q) return [];
+    const out = [];
+    for (const s of allStops()) {
+      const n = norm(s.name);
+      let score = n === q ? 0 : n.startsWith(q) ? 1 : n.includes(` ${q}`) || n.includes(`.${q}`) ? 2 : n.includes(q) ? 3 : -1;
+      if (score < 0 && norm(s.code || s.id) === q) score = 0;
+      if (score < 0) continue;
+      out.push({ stop: s, score: score - (s.mode === "metro" ? 0.5 : 0) + (s.mode === "unir" ? 0.25 : 0) });
+    }
+    return out.sort((a, b) => a.score - b.score || a.stop.name.length - b.stop.name.length || a.stop.id.localeCompare(b.stop.id)).slice(0, limit);
+  }
+  const stopById = (s) => state.stopById.get(s) || state.stopById.get(s.toUpperCase()) || (s.startsWith("stop:") ? state.stopById.get(s.slice(5)) : null);
+  const savedByName = (s) => trip.places.saved().find((p) => norm(p.name) === norm(s));
+
+  async function addresses(query, n = 3) {
+    if (query.trim().length < 3) return [];
+    const list = await ctx.geocode(query);
+    return (list || []).slice(0, n);
+  }
+
+  /** A place string from the model -> { ref (URL form), label, lat, lon } | { error, ... } */
+  async function resolvePlace(input) {
+    const s = str(input, 200);
+    if (!s) return { error: "place_missing", hint: "Give a place: a stop id, a name, an address or \"me\"." };
+    if (isMeText(norm(s).replace(/[‘’]/g, "'"))) {
+      if (!state.me) return { error: "location_unknown", hint: "The user's location isn't known. Ask where they are (a stop, street or landmark), or suggest tapping \"Locate me\" on the Nearby tab." };
+      if (!state.me.manual && state.me.accuracy > ROUGH_M) return { error: "location_uncertain", hint: `The phone's location is only accurate to about ${Math.round(state.me.accuracy / 100) / 10} km. Ask the user for a nearby stop, street or landmark.` };
+      return { ref: "me", label: "My location", lat: state.me.lat, lon: state.me.lon };
+    }
+    if (s.startsWith("ll:")) {
+      const p = decodePlace(s, state.stopById);
+      if (p) return { ref: s, label: p.label, lat: p.lat, lon: p.lon };
+    }
+    const byId = stopById(s);
+    if (byId) return { ref: stopRef(byId), label: byId.name, lat: byId.lat, lon: byId.lon };
+    const saved = savedByName(s);
+    if (saved) return { ref: encodePlace(saved.place), label: saved.name, lat: saved.place.lat, lon: saved.place.lon };
+    const [best] = matchStops(s, 1);
+    if (best && best.score <= 2) return { ref: stopRef(best.stop), label: best.stop.name, lat: best.stop.lat, lon: best.stop.lon };
+    let addr = [];
+    try { addr = await addresses(s, 1); } catch { /* address search down: fall back to loose stop matches */ }
+    if (addr[0]) {
+      const a = addr[0];
+      return { ref: encodePlace({ kind: "ll", lat: a.lat, lon: a.lon, label: a.name }), label: a.sub ? `${a.name}, ${a.sub}` : a.name, lat: a.lat, lon: a.lon };
+    }
+    if (best) return { ref: stopRef(best.stop), label: best.stop.name, lat: best.stop.lat, lon: best.stop.lon };
+    return { error: "place_not_found", place: s, hint: "No stop, station, saved place or address matches. Ask the user for another name or a nearby street." };
+  }
+
+  // ---------- tools ----------
+  async function search_places({ query } = {}) {
+    const q = str(query, 100);
+    if (!q) return { error: "bad_arguments", hint: "query is required" };
+    const results = [];
+    for (const p of trip.places.saved()) {
+      const n = norm(p.name), nq = norm(q);
+      if (n.includes(nq) || nq.includes(n)) results.push({ kind: "saved", name: p.name, ref: p.name, place: p.place.label || "" });
+    }
+    for (const { stop: s } of matchStops(q, 7)) {
+      results.push({ kind: kindOf(s), id: s.id, name: s.name, lines: linesAt(s), ref: s.id, link: stopLink(s.id) });
+    }
+    let addressNote;
+    try {
+      for (const a of await addresses(q, 3)) {
+        results.push({ kind: "address", name: a.name, area: a.sub || "", ref: encodePlace({ kind: "ll", lat: a.lat, lon: a.lon, label: a.name }) });
+      }
+    } catch { addressNote = "Address search is unavailable right now; only stops and saved places were searched."; }
+    const out = { query: q, results: results.slice(0, 10) };
+    if (addressNote) out.note = addressNote;
+    if (!out.results.length) { out.error = "not_found"; out.hint = "Nothing matches. Ask the user for another name, a nearby street or a landmark."; }
+    return out;
+  }
+
+  /** when: { type, time?, date? } -> { when (URL form), label, date } | { error } */
+  /**
+   * HH:MM and an optional YYYY-MM-DD -> { d: Date, past } | { error }.
+   * Without a date: today, or tomorrow if that time passed more than an hour ago (or at all, with rollPassed).
+   */
+  function atTime(time, date, { rollPassed = false } = {}) {
+    const m = TIME.exec(str(time, 5));
+    if (!m) return { error: "bad_time", hint: "Times must be HH:MM (24-hour)." };
+    const t = now();
+    let d;
+    if (date != null && date !== "") {
+      const dm = DATE.test(String(date)) && String(date).split("-").map(Number);
+      d = dm && new Date(dm[0], dm[1] - 1, dm[2], +m[1], +m[2]);
+      if (!d || d.getMonth() !== dm[1] - 1 || d.getDate() !== dm[2]) return { error: "bad_time", hint: "Dates must be YYYY-MM-DD." };
+    } else {
+      d = new Date(t.getFullYear(), t.getMonth(), t.getDate(), +m[1], +m[2]);
+      if (d.getTime() < t.getTime() - (rollPassed ? 60000 : 3600000)) d.setDate(d.getDate() + 1);
+    }
+    return { d, past: d.getTime() < t.getTime() - 60000, explicit: date != null && date !== "" };
+  }
+
+  function parseWhen(when) {
+    const type = when?.type || "leave_now";
+    if (type === "leave_now") return { when: "now", label: "leave now" };
+    if (type !== "depart_at" && type !== "arrive_by") return { error: "bad_time", hint: "when.type must be leave_now, depart_at or arrive_by" };
+    const r = atTime(when.time, when.date, { rollPassed: type === "arrive_by" });
+    if (r.error) return r;
+    const day = isoDate(r.d), time = `${pad(r.d.getHours())}:${pad(r.d.getMinutes())}`;
+    if (r.past) {
+      if (type === "arrive_by" || day < isoDate(now())) return { error: "time_passed", hint: `${day} ${time} is in the past. Ask the user for a later time, or plan for now.` };
+      // a departure time earlier today (less than an hour ago): those buses have gone, so plan from now
+      return { when: "now", label: "leave now", note: `The requested time ${time} has passed; these trips leave from now (${hhmm(secondsOfDay(now()))}).` };
+    }
+    const word = type === "depart_at" ? "dep" : "arr";
+    return { when: `${word}:${day}T${time}`, label: `${type === "depart_at" ? "depart" : "arrive by"} ${day} ${time}` };
+  }
+
+  function formatLeg(l, destination) {
+    if (l.type === "ride") {
+      return {
+        type: "ride", mode: l.mode, line: short(l.route), headsign: l.head, board: stopName(l.board), alight: stopName(l.alight),
+        depart: hhmm(l.start), arrive: hhmm(l.end), stops: l.stops, ...(l.live ? { live: true } : {}),
+      };
+    }
+    return { type: "walk", minutes: Math.max(1, Math.round((l.end - l.start) / 60)), meters: Math.round(l.meters), to: l.to?.stopId ? stopName(l.to.stopId) : destination };
+  }
+
+  async function plan_trip({ from, to, when } = {}) {
+    const w = parseWhen(when);
+    if (w.error) return w;
+    const a = await resolvePlace(from);
+    if (a.error) return { ...a, which: "from" };
+    const b = await resolvePlace(to);
+    if (b.error) return { ...b, which: "to" };
+    const q = { from: a.ref, to: b.ref, when: w.when };
+    const link = trip.tripHash(q);
+    const r = await trip.planQuery(q);
+    const base = { from: a.label, to: b.label, when: w.label, ...(w.note ? { note: w.note } : {}), link };
+    if (r.status === "here") return { ...base, error: "same_place", hint: "Both places are within about 100 m: no trip needed." };
+    if (r.status === "no-location") return { error: "location_unknown", hint: "The user's location isn't known. Ask where they are." };
+    if (r.status === "rough-location") return { error: "location_uncertain", hint: "The phone's location is too rough to plan from. Ask for a nearby stop or street." };
+    if (r.status === "bad-place") return { error: "place_not_found", hint: "One of the places couldn't be found." };
+    if (r.status !== "done") {
+      return withNote({ ...base, error: "no_trip", hint: "The planner found no trip (up to 3 rides, walks up to about 1 km). The places may be too far from the network, or there's no service then." });
+    }
+    const options = r.suggestions.map((s, i) => {
+      const o = s.option;
+      return {
+        label: s.label, depart: hhmm(o.depart), arrive: hhmm(o.arrive), minutes: Math.round((o.arrive - o.depart) / 60),
+        rides: o.rides, walkMeters: Math.round(o.walkMeters), legs: o.legs.map((l) => formatLeg(l, b.label)).filter((l) => l.type === "ride" || l.meters >= 60),
+        ...(o.status === "live" ? { firstRideLive: true } : {}),
+        link: `${trip.tripHash(q, `/${i}`)}&k=${encodeURIComponent(s.id)}`,
+      };
+    });
+    const live = options.some((o) => o.firstRideLive);
+    return withNote({ ...base, source: live ? "timetable+live" : "timetable", options });
+  }
+
+  const lineMatches = (routeId, line) => !line || norm(short(routeId)) === norm(line) || norm(ctx.rid(routeId)) === norm(line);
+  /**
+   * The stop and its same-name neighbours (other side of the street, the Metro station of that name),
+   * for a name or id. With a line, only the ones that line serves (if any do).
+   */
+  function findStopGroup(input, line) {
+    const s = str(input, 100);
+    if (!s) return [];
+    const byId = stopById(s);
+    const saved = !byId && savedByName(s);
+    const first = byId || (saved?.place?.stopId && state.stopById.get(saved.place.stopId)) || matchStops(s, 1)[0]?.stop;
+    if (!first) return [];
+    const same = allStops().filter((x) => x.id !== first.id && norm(x.name) === norm(first.name)
+      && haversine(x.lat, x.lon, first.lat, first.lon) < 400);
+    let group = [first, ...same];
+    if (line) {
+      const served = group.filter((x) => (x.routes || []).some((r) => lineMatches(r, line)));
+      if (served.length) group = served;
+    }
+    return group.slice(0, 6);
+  }
+
+  async function next_departures({ stop, line, time, date } = {}) {
+    const lineQ = str(line, 10);
+    const group = findStopGroup(stop, lineQ);
+    if (!group.length) return { error: "stop_not_found", stop: str(stop), hint: "Use search_places to find the stop's id." };
+    let at = now(), fromNow = true;
+    if (time || date) {
+      const r = atTime(time || "04:00", date);
+      if (r.error) return r;
+      at = r.d;
+      fromNow = false;
+    }
+    const t = secondsOfDay(at);
+    const net = await trip.network(at);
+    const seen = new Set();
+    const unirStops = group.filter((s) => s.mode === "unir");
+    let unirNote;
+    const unirDeps = [];
+    if (unirStops.length) {
+      if (!ctx.unir) unirNote = "Unir timetables aren't available here.";
+      else {
+        const lists = await Promise.allSettled(unirStops.map((s) => ctx.unir.departures(s.code, isoDate(at))));
+        if (lists.some((r) => r.status === "rejected")) unirNote = "The Unir timetable service didn't answer for some stops; Unir times may be missing.";
+        for (const r of lists) {
+          if (r.status !== "fulfilled") continue;
+          for (const d of upcoming(r.value.deps, t, 40)) {
+            unirDeps.push({ route: ensureUnirRoute(state, d.line), head: d.head || `Unir ${d.line}`, time: d.t, unir: true });
+          }
+        }
+      }
+    }
+    const scheduled = [...group.filter((s) => s.mode !== "unir").flatMap((s) => departuresAt(net, s.id, t, 40)), ...unirDeps]
+      .filter((d) => lineMatches(d.route, lineQ))
+      .sort((a, b) => a.time - b.time)
+      .filter((d) => { const k = `${d.route}|${d.head}|${d.time}`; if (seen.has(k)) return false; seen.add(k); return true; })
+      .slice(0, 12)
+      .map((d) => ({ line: short(d.route), ...(d.unir ? { network: "Unir" } : {}), headsign: d.head, time: hhmm(d.time), inMinutes: Math.round((d.time - t) / 60) }));
+    const live = !fromNow ? [] : group.filter((s) => s.mode === "bus").flatMap((s) => ctx.arrivalsFor(s.id, 20))
+      .filter((a) => a.age <= ctx.STALE_SEC && lineMatches(a.bus.route, lineQ))
+      .sort((a, b) => a.eta - b.eta)
+      .slice(0, 8)
+      .map((a) => ({ line: short(a.bus.route), headsign: a.pattern?.h || "", inMinutes: Math.round(a.eta / 60), time: hhmm(t + a.eta), stopsAway: a.stopsAway, live: true }));
+    const out = {
+      stop: group[0].name, kind: kindOf(group[0]), stopIds: group.map((s) => s.id), link: stopLink(group[0].id),
+      date: isoDate(at), dayType: dayTypeFor(at), from: hhmm(t), source: live.length ? "timetable+live" : "timetable", live, scheduled,
+    };
+    if (group.every((s) => s.mode === "metro")) out.note = "Metro has no live positions: timetable only.";
+    else if (group.every((s) => s.mode === "unir")) out.note = "Unir buses have no live positions: timetable only (from the AMP).";
+    else if (fromNow && !live.length) out.note = "No live buses are heading here right now; times are from the timetable.";
+    const endsHere = (s) => {
+      const i = net.idx.get(s.id);
+      return i !== undefined && net.byStop[i].length > 0 && net.byStop[i].every(([pid, pos]) => pos === net.patterns[pid].stops.length - 1);
+    };
+    if (unirNote) out.note = `${out.note ? out.note + " " : ""}${unirNote}`;
+    if (unirStops.length) out.unirNote = "Unir buses aren't in the trip planner; plan_trip only uses STCP and Metro.";
+    if (!scheduled.length && !unirStops.length && group.every(endsHere)) {
+      out.terminus = true;
+      out.note = `${out.note ? out.note + " " : ""}This is the last stop of the lines that come here, so nothing departs from it. Look for a nearby stop with the same name, or use plan_trip.`;
+    } else if (!scheduled.length) {
+      out.note = `${out.note ? out.note + " " : ""}No more ${lineQ ? `line ${lineQ} ` : ""}departures in the timetable from ${hhmm(t)}${lineQ ? " (or that line doesn't stop here)" : ""}.`;
+    }
+    return withNote(out);
+  }
+
+  async function line_info({ line } = {}) {
+    const q = str(line, 20);
+    const route = ctx.routeOf(q) || ctx.routeOf(q.toUpperCase()) || state.routeList.find((r) => norm(r.short) === norm(q));
+    if (!route) {
+      const similar = state.routeList.filter((r) => norm(r.long || "").includes(norm(q))).slice(0, 5).map((r) => r.short);
+      return { error: "line_not_found", line: q, ...(similar.length ? { similar } : {}), hint: "Lines are named like 200, 500, ZM, 1M, Metro A–F, or Unir 4-digit numbers like 5002." };
+    }
+    if (route.mode === "unir") {
+      const at = (state.unirStops || []).filter((s) => s.routes.includes(route.id));
+      const names = [...new Set(at.map((s) => s.name))].sort();
+      return {
+        line: route.short, name: `Unir ${route.short}`, mode: "unir", stopCount: at.length,
+        stopsNotInOrder: names.length > 40 ? [...names.slice(0, 40), "…"] : names,
+        note: "Unir line: only its stops are known (not their order or the route). There are no live Unir positions and the trip planner doesn't include Unir. For times, use next_departures at one of its stops.",
+        ...(at[0] ? { link: stopLink(at[0].id) } : {}),
+      };
+    }
+    const byDir = new Map();
+    for (const p of state.patternsByRoute.get(route.id) || []) {
+      const cur = byDir.get(p.d);
+      if (!cur || (p.n || 0) > (cur.n || 0) || ((p.n || 0) === (cur.n || 0) && p.stops.length > cur.stops.length)) byDir.set(p.d, p);
+    }
+    const directions = [...byDir.values()].sort((a, b) => a.d - b.d).map((p) => {
+      const names = p.stops.map(([id]) => stopName(id)).filter((n, i, a) => !i || n !== a[i - 1]);
+      return { headsign: p.h, stopCount: names.length, stops: names.length > 70 ? [...names.slice(0, 35), "…", ...names.slice(-34)] : names };
+    });
+    const nowMs = now().getTime();
+    const liveBuses = route.mode === "metro" ? null
+      : state.buses.filter((b) => ctx.rid(b.route) === route.id && (nowMs - Date.parse(b.ts)) / 1000 <= ctx.STALE_SEC).length;
+    const out = { line: route.short, name: route.long, mode: route.mode, directions, liveBuses, link: `#/line/${encodeURIComponent(route.id)}` };
+    if (route.mode === "metro") out.note = "Metro has no live positions.";
+    return out;
+  }
+
+  async function nearby_stops({ place, mode } = {}) {
+    const p = await resolvePlace(place || "me");
+    if (p.error) return p;
+    const want = mode === "bus" || mode === "metro" || mode === "unir" ? mode : "any";
+    const maxM = want === "metro" ? 3000 : want === "unir" ? 1500 : 800;
+    const list = [];
+    for (const s of allStops()) {
+      if (want !== "any" && s.mode !== want) continue;
+      if (Math.abs(s.lat - p.lat) > 0.03 || Math.abs(s.lon - p.lon) > 0.04) continue;
+      const m = haversine(p.lat, p.lon, s.lat, s.lon);
+      if (m <= maxM) list.push({ s, m });
+    }
+    list.sort((a, b) => a.m - b.m);
+    const stops = list.slice(0, 8).map(({ s, m }) => ({ id: s.id, name: s.name, kind: kindOf(s), lines: linesAt(s), meters: Math.round(m), walkMinutes: walkMin(m), link: stopLink(s.id) }));
+    const out = { near: p.label, stops };
+    if (!stops.length) out.note = `No ${want === "any" ? "stops or stations" : want === "metro" ? "Metro stations" : want === "unir" ? "Unir stops" : "STCP bus stops"} within ${maxM >= 1000 ? `${maxM / 1000} km` : `${maxM} m`}.`;
+    return out;
+  }
+
+  async function find_places({ what, near } = {}) {
+    const w = str(what, 80);
+    if (w.length < 2) return { error: "bad_arguments", hint: "what is required, e.g. \"pharmacy\", \"restaurant\" or \"McDonald's\"." };
+    if (!ctx.places) return { error: "unavailable", hint: "Place search isn't available here." };
+    const p = await resolvePlace(near || "me");
+    if (p.error) return p;
+    let d;
+    try { d = await ctx.places(w, p.lat, p.lon); } catch { return { error: "unavailable", hint: "Place search isn't answering right now. Suggest trying again in a minute." }; }
+    const results = (d.results || []).map((r) => {
+      const m = Math.round(haversine(p.lat, p.lon, r.lat, r.lon));
+      const ref = encodePlace({ kind: "ll", lat: r.lat, lon: r.lon, label: r.name });
+      return {
+        name: r.name, ...(r.kind ? { kind: r.kind } : {}), ...(r.address ? { address: r.address } : {}),
+        meters: m, walkMinutes: walkMin(m), ref,
+        link: trip.tripHash({ from: p.ref, to: ref }),
+      };
+    }).sort((a, b) => a.meters - b.meters).slice(0, 6);
+    const out = { what: w, near: p.label, searchedAs: d.type === "category" ? "type of place" : "name", results,
+      note: "From OpenStreetMap: names and positions only (no opening hours, prices or ratings), and it can be out of date or miss places." };
+    if (!results.length) { out.error = "not_found"; out.hint = `Nothing called or of type "${w}" found near ${p.label}. Ask for another name or type.`; }
+    return out;
+  }
+
+  async function user_context() {
+    const d = now();
+    const out = { time: hhmm(secondsOfDay(d)), date: isoDate(d), weekday: WEEKDAYS[d.getDay()], dayType: dayTypeFor(d) };
+    if (out.dayType === "sunday" && d.getDay() !== 0) out.holiday = true;
+    const me = state.me;
+    if (!me) out.location = { known: false };
+    else {
+      let nearest = null;
+      for (const s of state.stops) {
+        const m = haversine(me.lat, me.lon, s.lat, s.lon);
+        if (m < 1500 && (!nearest || m < nearest.m)) nearest = { s, m };
+      }
+      out.location = {
+        known: true, source: me.manual ? "set by the user" : "GPS",
+        ...(me.manual && me.label ? { label: me.label } : {}),
+      };
+      if (!me.manual && me.accuracy > ROUGH_M) {
+        // a guess (e.g. from the network): no nearest stop, or the model would plan from a random place
+        out.location.approximate = true;
+        out.location.hint = `The location is only accurate to about ${Math.round(me.accuracy / 100) / 10} km: don't use it. Ask the user for a nearby stop, street or landmark.`;
+      } else if (nearest) {
+        out.location.nearestStop = nearest.s.name;
+        out.location.nearestStopMeters = Math.round(nearest.m);
+      } else out.location.nearestStop = null;
+    }
+    out.savedPlaces = trip.places.saved().map((p) => p.name);
+    out.liveBusesNow = (state.buses || []).filter((b) => (d.getTime() - Date.parse(b.ts)) / 1000 <= ctx.STALE_SEC).length;
+    return withNote(out);
+  }
+
+  return { search_places, plan_trip, next_departures, line_info, nearby_stops, find_places, user_context };
+}
