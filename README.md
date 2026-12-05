@@ -90,7 +90,7 @@ and tool list are fixed in `src/agent/prompt.js`. Logs record status, time, toke
 never chat text or locations.
 
 **Before a deploy**, with the key in `.dev.vars` and `npm run dev` running: `npm run eval:agent`
-asks ~25 real questions (bus, Metro, trains, walking vs riding, night trips, Portuguese, off-topic, prompt injection, unknown
+asks ~40 real questions (bus, Metro, trains, walking vs riding, follow-ups, last departures, honest limits, night trips, Portuguese, off-topic, prompt injection, unknown
 places, no location) and fails if a lookup is skipped or an answer names a time or line the lookups
 didn't return. It uses ~50 model calls; for repeated runs put `AGENT_PER_MINUTE=60` and
 `AGENT_DAILY_PER_VISITOR=1000` in `.dev.vars`.

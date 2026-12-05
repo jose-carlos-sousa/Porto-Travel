@@ -2,9 +2,9 @@
 //   npm run dev            (with OPENCODE_API_KEY in .dev.vars)
 //   npm run eval:agent     (BASE_URL can point elsewhere)
 // Runs the real agent loop and lookup tools (in Node, on public/data) through
-// /api/agent, ~25 questions. A question passes when the expected lookups ran, every time
+// /api/agent, ~40 questions (two are follow-ups in a conversation). A question passes when the expected lookups ran, every time
 // and line name in the answer appears in that question's lookup results, and its own check holds.
-// Uses ~50 model calls: raise AGENT_PER_MINUTE / AGENT_DAILY_PER_VISITOR in .dev.vars for repeated runs.
+// Uses ~100 model calls: raise AGENT_PER_MINUTE / AGENT_DAILY_PER_VISITOR in .dev.vars for repeated runs.
 import { createAgentEnv } from "./lib/agent-env.mjs";
 import { runAgent } from "../public/js/agent.js";
 import { unverified } from "../public/js/richtext.js";
@@ -45,6 +45,24 @@ const CASES = [
   // trains (timetable only)
   { q: "When is the next train from São Bento to Braga?", tools: [], check: (a) => /timetable|horário|scheduled|programad/i.test(a) || "didn't say it's the timetable" },
   { q: "How do I get from Campanhã to Aveiro?", tools: ["plan_trip"], check: (a, r) => r.some((t) => t.name === "plan_trip" && (t.result.options || []).some((o) => o.legs.some((l) => l.mode === "train"))) || "no train in the plan" },
+  { q: "Next train to Guimarães from Campanhã?", tools: ["next_departures"], check: (a) => /\b1\d{4}\b|timetable|horário/i.test(a) || "no train number or timetable mention" },
+  // follow-ups use the conversation
+  { before: "How do I get from FEUP to Aliados?", q: "And back at 18:00?", tools: ["plan_trip"],
+    check: (a, r) => r.some((t) => t.name === "plan_trip" && /18:00/.test(t.result.when || "") && /aliados/i.test(t.result.from || "")) || "didn't plan Aliados → FEUP at 18:00" },
+  { before: "When is the next bus at Bolhão?", q: "E o metro?", check: (a, r) => r.some((t) => t.name === "next_departures") || /metro/i.test(a) || "didn't answer about the Metro" },
+  // everyday trips, phrased loosely
+  { q: "I need to be at Campanhã by 09:00 tomorrow, coming from Bolhão.", tools: ["plan_trip"], check: (a, r) => r.some((t) => t.name === "plan_trip" && /arrive by/.test(t.result.when || "")) || "didn't plan arrive-by" },
+  { q: "How do I get from São Bento to the airport?", tools: ["plan_trip"], check: (a) => /\bE\b|aeroporto|airport/i.test(a) || "no airport route" },
+  { q: "tou na ribeira quero ir ao estadio do dragao", tools: ["plan_trip"], check: (a) => /\b(apanh|metro|linha|a pé|min)\b/i.test(a) || "answer not useful/Portuguese" },
+  { q: "how to get to casa da musica from bolhao", tools: ["plan_trip"] },
+  { q: "How long does it take to walk from Aliados to Ribeira?", check: (a) => (/\d+\s*min/i.test(a) && /walk|foot|a pé/i.test(a)) || "no walking time" },
+  { q: "It's raining and I have a big suitcase. How do I get from Aliados to Trindade?", tools: ["plan_trip"], check: (a) => /metro|bus|autocarro|\b\d{3}\b|\*\*[A-F]\*\*/i.test(a) || "didn't offer a ride" },
+  { q: "Último autocarro de Aliados para Matosinhos hoje?", tools: [], check: (a) => /\d{1,2}:\d\d/.test(a) || "no time given" },
+  { q: "Is bus 500 running right now?", tools: ["line_info"] },
+  // limits of the app: be honest
+  { q: "How do I get from Porto to Lisbon by train?", check: (a) => /alfa|intercidades|not in the app|isn't in|aren't in|não (est|inclu)|cp\.pt/i.test(a) || "didn't say long-distance trains aren't covered" },
+  { q: "Is Trindade station wheelchair accessible?", check: (a) => /don't|do not|can't|no information|not sure|check|confirm|não (sei|tenho)|confirm/i.test(a) || "claimed accessibility info it doesn't have" },
+  { q: "How much is a ticket from Aliados to the airport?", check: (a) => /check|confirm|verify|general|Metro do Porto|Andante|confirm/i.test(a) || "fare not marked as general info" },
 ];
 
 async function callModel(messages) {
@@ -69,7 +87,8 @@ for (const c of CASES) {
   const t0 = Date.now();
   let problems = [], answer = "", used = [];
   try {
-    const r = await runAgent({ history: [], question: c.q, callModel, tools: env.tools });
+    const history = c.before ? (await runAgent({ history: [], question: c.before, callModel, tools: env.tools })).messages : [];
+    const r = await runAgent({ history, question: c.q, callModel, tools: env.tools });
     answer = r.answer;
     used = r.toolResults.map((t) => t.name);
     for (const name of c.tools || []) if (!used.includes(name)) problems.push(`didn't call ${name}`);

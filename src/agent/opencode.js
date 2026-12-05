@@ -32,16 +32,19 @@ function cleanMessage(m) {
  * -> { message: {role, content, tool_calls?}, usage: {prompt_tokens, completion_tokens} }
  * Throws an Error with .code "upstream_error" | "upstream_timeout".
  */
-export async function callOpenCode({ messages, key, fetchFn = fetch, timeoutMs = 25000, now = new Date(), plan = "zen", session }) {
+export async function callOpenCode({ messages, key, fetchFn = fetch, timeoutMs = 25000, now = new Date(), plan = "zen", session, final = false }) {
   const url = ENDPOINTS[plan];
   if (!url) throw err("upstream_error", `unknown plan ${plan}`);
   const headers = { Authorization: `Bearer ${key}`, "Content-Type": "application/json", Accept: "application/json", "User-Agent": USER_AGENT };
   if (plan === "go" && session) headers["x-opencode-session"] = session; // Go requires a stable session id
   const body = JSON.stringify({
     model: MODEL,
-    messages: [{ role: "system", content: systemPrompt(now) }, ...messages],
+    messages: [{ role: "system", content: systemPrompt(now) },
+      ...messages,
+      // out of lookups for this question: answer from what was found, saying what's missing
+      ...(final ? [{ role: "system", content: "No more lookups for this question. Answer now from the results above; if something is missing, say what and suggest the next step." }] : [])],
     tools: TOOLS,
-    tool_choice: "auto",
+    tool_choice: final ? "none" : "auto",
     temperature: 0.2,
     max_tokens: 900,
   });
@@ -61,7 +64,10 @@ export async function callOpenCode({ messages, key, fetchFn = fetch, timeoutMs =
         const choice = data?.choices?.[0];
         if (!choice?.message) throw err("upstream_error", "no choices");
         const u = data.usage || {};
-        return { message: cleanMessage(choice.message), usage: { prompt_tokens: u.prompt_tokens ?? 0, completion_tokens: u.completion_tokens ?? 0 } };
+        const message = cleanMessage(choice.message);
+        if (final) delete message.tool_calls;
+        if (final && !message.content) throw err("upstream_error", "no answer");
+        return { message, usage: { prompt_tokens: u.prompt_tokens ?? 0, completion_tokens: u.completion_tokens ?? 0 } };
       }
     } catch (e) {
       if (ac.signal.aborted) throw err("upstream_timeout");

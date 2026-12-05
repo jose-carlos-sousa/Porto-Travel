@@ -162,14 +162,29 @@ export function createAgentTools(ctx) {
     return { when: `${word}:${day}T${time}`, label: `${type === "depart_at" ? "depart" : "arrive by"} ${day} ${time}` };
   }
 
-  function formatLeg(l, destination) {
+  /** The runs of this ride's line just before and after the planned one, with exact times between the same stops. */
+  function otherRuns(net, l) {
+    const [pid, ti] = String(l.tripId || "").split(":").map(Number);
+    const p = net?.patterns[pid];
+    if (!p || !Number.isInteger(ti) || l.boardIdx == null) return undefined;
+    const out = [];
+    for (const k of [ti - 1, ti + 1, ti + 2]) {
+      if (k < 0 || k >= p.nTrips) continue;
+      out.push({ ...(k < ti ? { earlier: true } : {}), depart: hhmm(p.times[l.boardIdx][k]), arrive: hhmm(p.times[l.alightIdx][k]), ...(p.nums?.[k] ? { trainNumber: p.nums[k] } : {}) });
+    }
+    return out.length ? out : undefined;
+  }
+
+  function formatLeg(l, destination, net) {
     if (l.type === "ride") {
+      const other = otherRuns(net, l);
       return {
         type: "ride", mode: l.mode, line: short(l.route), headsign: l.head, board: stopName(l.board), alight: stopName(l.alight),
         depart: hhmm(l.start), arrive: hhmm(l.end), stops: l.stops, ...(l.train ? { trainNumber: l.train } : {}), ...(l.live ? { live: true } : {}),
+        ...(other ? { otherRunsOfThisRide: other } : {}),
       };
     }
-    return { type: "walk", minutes: Math.max(1, Math.round((l.end - l.start) / 60)), meters: Math.round(l.meters), to: l.to?.stopId ? stopName(l.to.stopId) : destination };
+    return { type: "walk", minutes: Math.max(1, Math.round((l.end - l.start) / 60)), meters: Math.round(l.meters), to: l.to?.stopId ? stopName(l.to.stopId) : destination, leave: hhmm(l.start), reach: hhmm(l.end) };
   }
 
   async function plan_trip({ from, to, when } = {}) {
@@ -195,13 +210,14 @@ export function createAgentTools(ctx) {
       return withNote({ ...base, error: "no_trip", hint: "The planner found no trip (up to 3 rides, walks up to about 1 km). The places may be too far from the network, or there's no service then." });
     }
     const arriveBy = w.when.startsWith("arr:");
+    const net = await trip.network(r.when.date).catch(() => null);
     const options = r.suggestions.map((s, i) => {
       const o = s.option;
       return {
         label: s.label, ...(o.rides ? {} : { walkOnly: true }), depart: hhmm(o.depart), arrive: hhmm(o.arrive), minutes: Math.round((o.arrive - o.depart) / 60),
         // door to door from the asked time, waiting included (what to compare with walking)
         ...(arriveBy ? {} : { arriveInMinutes: Math.round((o.arrive - r.nowSec) / 60), waitMinutes: Math.max(0, Math.round((o.depart - r.nowSec) / 60)) }),
-        vehicles: o.rides, changes: Math.max(0, o.rides - 1), walkMeters: Math.round(o.walkMeters), legs: o.legs.map((l) => formatLeg(l, b.label)).filter((l) => l.type === "ride" || l.meters >= 60),
+        vehicles: o.rides, changes: Math.max(0, o.rides - 1), walkMeters: Math.round(o.walkMeters), legs: o.legs.map((l) => formatLeg(l, b.label, net)).filter((l) => l.type === "ride" || l.meters >= 60),
         ...(o.status === "live" ? { firstRideLive: true } : {}),
         link: `${trip.tripHash(q, `/${i}`)}&k=${encodeURIComponent(s.id)}`,
       };
@@ -246,7 +262,28 @@ export function createAgentTools(ctx) {
     return group.slice(0, 6);
   }
 
-  async function next_departures({ stop, line, time, date } = {}) {
+  /** The last departure tonight of each line and direction at these stops (service runs past midnight). */
+  function lastDepartures(net, group, from, lineQ, goesTo = () => true) {
+    const END = 86400 + 4.5 * 3600; // 04:30 next morning; tomorrow's own service starts later
+    const best = new Map();
+    for (const s of group) {
+      const i = net.idx.get(s.id);
+      if (i === undefined) continue;
+      for (const [pid, pos] of net.byStop[i]) {
+        const p = net.patterns[pid];
+        if (pos === p.stops.length - 1 || !lineMatches(p.r, lineQ) || !goesTo(pid, pos)) continue;
+        let last = -1;
+        for (let k = 0; k < p.nTrips; k++) { const t = p.times[pos][k]; if (t >= from && t <= END && t > last) last = t; }
+        if (last < 0) continue;
+        const key = `${p.r}|${p.h}`;
+        if (!best.has(key) || best.get(key).t < last) best.set(key, { route: p.r, head: p.h, t: last, at: s.name });
+      }
+    }
+    return [...best.values()].sort((a, b) => a.t - b.t).slice(0, 15)
+      .map((d) => ({ line: short(d.route), headsign: d.head, time: hhmm(d.t), fromStop: d.at, ...(d.t >= 86400 ? { afterMidnight: true } : {}) }));
+  }
+
+  async function next_departures({ stop, line, time, date, last, to } = {}) {
     const lineQ = str(line, 10);
     const group = findStopGroup(stop, lineQ);
     if (!group.length) return { error: "stop_not_found", stop: str(stop), hint: "Use search_places to find the stop's id." };
@@ -260,6 +297,16 @@ export function createAgentTools(ctx) {
     const t = secondsOfDay(at);
     const net = await trip.network(at);
     const seen = new Set();
+    // only what goes towards `to`: patterns that call later at a stop within ~700 m of it
+    let goesTo = () => true, toLabel, targetIds = null;
+    if (to) {
+      const dest = await resolvePlace(to);
+      if (dest.error) return { ...dest, which: "to" };
+      toLabel = dest.label;
+      targetIds = new Set(net.stops.filter((s) => haversine(dest.lat, dest.lon, s.lat, s.lon) <= 700).map((s) => s.id));
+      const targets = new Set([...targetIds].map((id) => net.idx.get(id)));
+      goesTo = (pid, pos) => net.patterns[pid].stops.slice(pos + 1).some((s) => targets.has(s));
+    }
     const unirStops = group.filter((s) => s.mode === "unir");
     let unirNote;
     const unirDeps = [];
@@ -276,14 +323,24 @@ export function createAgentTools(ctx) {
         }
       }
     }
-    const scheduled = [...group.filter((s) => s.mode !== "unir").flatMap((s) => departuresAt(net, s.id, t, 40)), ...unirDeps]
+    // with a destination, also look at stops a short walk away with other names (Aliados ↔ Praça da Liberdade)
+    const from = to ? [...group.filter((s) => s.mode !== "unir"), ...state.stops.filter((s) => s.mode !== "unir" && !group.includes(s)
+      && haversine(group[0].lat, group[0].lon, s.lat, s.lon) <= 250)] : group.filter((s) => s.mode !== "unir");
+    const names = new Set(from.map((s) => s.name));
+    const scheduled = [...from.flatMap((s) => departuresAt(net, s.id, t, 80).map((d) => ({ ...d, at: s.name }))).filter((d) => goesTo(d.pid, d.pos)), ...(to ? [] : unirDeps)]
       .filter((d) => lineMatches(d.route, lineQ))
       .sort((a, b) => a.time - b.time)
       .filter((d) => { const k = `${d.route}|${d.head}|${d.time}`; if (seen.has(k)) return false; seen.add(k); return true; })
       .slice(0, 12)
-      .map((d) => ({ line: short(d.route), ...(d.unir ? { network: "Unir" } : d.mode === "train" ? { network: "CP train", trainNumber: d.train } : {}), headsign: d.head, time: hhmm(d.time), inMinutes: Math.round((d.time - t) / 60) }));
+      .map((d) => ({ line: short(d.route), ...(d.unir ? { network: "Unir" } : d.mode === "train" ? { network: "CP train", trainNumber: d.train } : {}), headsign: d.head, time: hhmm(d.time), inMinutes: Math.round((d.time - t) / 60), ...(names.size > 1 && d.at ? { fromStop: d.at } : {}) }));
     const live = !fromNow ? [] : group.filter((s) => s.mode === "bus").flatMap((s) => ctx.arrivalsFor(s.id, 20))
       .filter((a) => a.age <= ctx.STALE_SEC && lineMatches(a.bus.route, lineQ))
+      .filter((a) => {
+        if (!targetIds) return true;
+        const ids = (a.pattern?.stops || []).map((x) => x[0]);
+        const at = ids.findIndex((id) => group.some((s) => s.id === id));
+        return at >= 0 && ids.slice(at + 1).some((id) => targetIds.has(id));
+      })
       .sort((a, b) => a.eta - b.eta)
       .slice(0, 8)
       .map((a) => ({ line: short(a.bus.route), headsign: a.pattern?.h || "", inMinutes: Math.round(a.eta / 60), time: hhmm(t + a.eta), stopsAway: a.stopsAway, live: true }));
@@ -305,6 +362,12 @@ export function createAgentTools(ctx) {
       const i = net.idx.get(s.id);
       return i !== undefined && net.byStop[i].length > 0 && net.byStop[i].every(([pid, pos]) => pos === net.patterns[pid].stops.length - 1);
     };
+    if (to) out.to = toLabel;
+    if (to && !scheduled.length) out.toNote = `Nothing from here goes directly to ${toLabel}${lineQ ? ` on line ${lineQ}` : ""}: use plan_trip for a trip with changes.`;
+    if (last === true) {
+      out.lastDepartures = lastDepartures(net, from, t, lineQ, goesTo);
+      if (unirStops.length) out.lastNote = "lastDepartures don't include Unir buses; see scheduled for them.";
+    }
     if (unirNote) out.note = `${out.note ? out.note + " " : ""}${unirNote}`;
     if (unirStops.length) out.unirNote = "Unir buses aren't in the trip planner; plan_trip only uses STCP, Metro and CP trains.";
     if (!scheduled.length && !unirStops.length && group.every(endsHere)) {

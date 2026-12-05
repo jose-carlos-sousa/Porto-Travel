@@ -11,6 +11,7 @@ export const LIMITS = {
   argChars: 2000,
   totalChars: 40000,
   toolRounds: 6, // assistant tool-call turns after the latest question
+  answerAfter: 5, // after this many rounds the model must answer with what it has (no more lookups)
 };
 
 const fail = (error) => ({ ok: false, error });
@@ -70,5 +71,5 @@ export function validateMessages(body) {
   const last = out.at(-1);
   if (last.role === "assistant") return fail("the chat must end with a question or tool results");
   if (pending.size) return fail("tool calls left unanswered");
-  return { ok: true, messages: out };
+  return { ok: true, messages: out, rounds };
 }

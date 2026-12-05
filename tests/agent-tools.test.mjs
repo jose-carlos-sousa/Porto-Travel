@@ -346,3 +346,32 @@ test("next_departures: says how far the stop is from the user", async () => {
   const r = await tools.next_departures({ stop: "S0" });
   assert.equal(r.walkMinutesFromUser, 4);
 });
+
+test("plan_trip: each ride lists the runs before and after it, with exact times", async () => {
+  const { tools } = make();
+  const r = await tools.plan_trip({ from: "S0", to: "S3" });
+  const ride = r.options[0].legs.find((l) => l.type === "ride");
+  assert.equal(ride.depart, "07:50");
+  assert.deepEqual(ride.otherRunsOfThisRide, [
+    { earlier: true, depart: "07:40", arrive: "07:46" },
+    { depart: "08:00", arrive: "08:06" },
+    { depart: "08:10", arrive: "08:16" },
+  ]);
+});
+
+test("next_departures: last: true gives the last departure tonight per line", async () => {
+  const { tools } = make();
+  const r = await tools.next_departures({ stop: "S0", last: true });
+  assert.deepEqual(r.lastDepartures, [{ line: "R1", headsign: "to Stop D", time: "10:00", fromStop: "Stop A" }]);
+  assert.equal((await tools.next_departures({ stop: "S0" })).lastDepartures, undefined);
+});
+
+test("next_departures: to keeps only lines that go there", async () => {
+  const { tools } = make();
+  const there = await tools.next_departures({ stop: "S0", to: "S3" });
+  assert.ok(there.scheduled.length > 0);
+  assert.equal(there.to, "Stop D");
+  const back = await tools.next_departures({ stop: "S2", to: "S0" }); // R1 only runs S0 → S3
+  assert.equal(back.scheduled.length, 0);
+  assert.match(back.toNote, /plan_trip/);
+});

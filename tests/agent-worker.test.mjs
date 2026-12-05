@@ -399,3 +399,19 @@ test("handler: no OPENCODE_PLAN means Zen; an unknown plan is not configured", a
   assert.equal(bad.status, 503);
   assert.equal((await bad.json()).error, "assistant_not_configured");
 });
+
+test("opencode: on the last round the model must answer (no more lookups)", async () => {
+  const f = fakeFetch(ok({ role: "assistant", content: "From what I found…", tool_calls: [{ id: "c1", type: "function", function: { name: "plan_trip", arguments: "{}" } }] }));
+  const r = await callOpenCode({ messages: [user("hi")], key: "k", fetchFn: f, final: true });
+  assert.equal(f.calls[0].body.tool_choice, "none");
+  assert.equal(f.calls[0].body.messages.at(-1).role, "system");
+  assert.equal(r.message.tool_calls, undefined);
+  assert.equal(r.message.content, "From what I found…");
+});
+
+test("validate: counts lookup rounds since the latest question", () => {
+  const call = (id) => ({ role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name: "user_context", arguments: "{}" } }] });
+  const res = (id) => ({ role: "tool", tool_call_id: id, content: "{}" });
+  const v = validateMessages({ messages: [user("a"), call("x1"), res("x1"), call("x2"), res("x2")] });
+  assert.equal(v.rounds, 2);
+});

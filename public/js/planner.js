@@ -284,7 +284,7 @@ export function departuresAt(net, stopId, time, limit = 10) {
     if (pos === p.stops.length - 1) continue; // trips end here
     const first = earliestTrip(p, pos, time, null);
     for (let t = first; t >= 0 && t < p.nTrips && t < first + limit; t++) {
-      out.push({ route: p.r, head: p.h, mode: p.mode, dir: p.d, time: p.times[pos][t], ...(p.nums?.[t] ? { train: p.nums[t] } : {}) });
+      out.push({ route: p.r, head: p.h, mode: p.mode, dir: p.d, time: p.times[pos][t], pid, pos, ...(p.nums?.[t] ? { train: p.nums[t] } : {}) });
     }
   }
   return out.sort((a, b) => a.time - b.time).slice(0, limit);

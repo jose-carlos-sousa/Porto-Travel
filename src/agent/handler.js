@@ -1,7 +1,7 @@
 // POST /api/agent: one model call for the browser's agent loop.
 // Order: method → origin → key → body checks → quota → OpenCode.
 // Responses never echo upstream errors; logs never include chat text or locations.
-import { validateMessages } from "./validate.js";
+import { validateMessages, LIMITS } from "./validate.js";
 import { callOpenCode } from "./opencode.js";
 import { PROMPT_VERSION } from "./prompt.js";
 
@@ -89,6 +89,7 @@ export async function handleAgent(request, env, opts = {}) {
   try {
     const { message, usage } = await callOpenCode({
       messages: v.messages, key: env.OPENCODE_API_KEY, plan, session: visitor, fetchFn: opts.fetchFn, timeoutMs: opts.timeoutMs, now: new Date(),
+      final: v.rounds >= LIMITS.answerAfter,
     });
     log({
       status: 200, ms: Date.now() - started, inTokens: usage.prompt_tokens, outTokens: usage.completion_tokens,
