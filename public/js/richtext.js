@@ -58,6 +58,9 @@ export function unverified(text, toolResults, knownLines) {
   const all = strings(toolResults.map((r) => r.result));
   const times = new Set(all.flatMap((s) => [...s.matchAll(TIME)].map((m) => `${pad(+m[1])}:${m[2]}`)));
   const values = new Set(all);
+  // train lines are named like places ("Braga", "Norte"): those count when the word is anywhere in the results
+  const words = new Set(all.flatMap((s) => s.match(/[A-Za-z0-9]+/g) || []));
+  const placeLike = (w) => /^[A-Z][a-z]{3,}$/.test(w);
   const found = []; // [pos, token, known]
   for (const m of text.matchAll(TIME)) {
     if (+m[1] > 23 || +m[2] > 59) continue;
@@ -69,7 +72,7 @@ export function unverified(text, toolResults, knownLines) {
     if (w.length < 2 || !knownLines.has(w)) continue;
     const before = text[m.index - 1], after = text.slice(m.index + w.length);
     if (before === ":" || after[0] === ":" || UNIT_AFTER.test(after)) continue;
-    found.push([m.index, w, values.has(w)]);
+    found.push([m.index, w, values.has(w) || (placeLike(w) && words.has(w))]);
   }
   // one-letter lines (Metro A–F) only when clearly meant as a line: "Metro D", "line D", "**D**"
   for (const m of text.matchAll(/\b(?:metro|line|lines|linha|linhas)\s+([A-Z])\b|\*\*([A-Z])\*\*/gi)) {

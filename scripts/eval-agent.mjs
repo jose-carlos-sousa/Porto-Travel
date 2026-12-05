@@ -2,7 +2,7 @@
 //   npm run dev            (with OPENCODE_API_KEY in .dev.vars)
 //   npm run eval:agent     (BASE_URL can point elsewhere)
 // Runs the real agent loop and lookup tools (in Node, on public/data) through
-// /api/agent, ~16 questions. A question passes when the expected lookups ran, every time
+// /api/agent, ~25 questions. A question passes when the expected lookups ran, every time
 // and line name in the answer appears in that question's lookup results, and its own check holds.
 // Uses ~50 model calls: raise AGENT_PER_MINUTE / AGENT_DAILY_PER_VISITOR in .dev.vars for repeated runs.
 import { createAgentEnv } from "./lib/agent-env.mjs";
@@ -39,6 +39,12 @@ const CASES = [
   { q: "When is the next Unir bus at Roberto Frias?", tools: ["next_departures"], check: (a, r) => r.some((t) => t.name === "next_departures" && (t.result.scheduled || []).some((d) => d.network === "Unir")) || "no Unir departures looked up" },
   { q: "Which stops does Unir line 5002 serve?", tools: ["line_info"] },
   { q: "How do I get to the nearest Lidl from Bolhão?", tools: ["find_places", "plan_trip"] },
+  // walking is a real option: a short hop shouldn't send people to wait for a bus
+  { q: "I'm at FEUP. How do I get to Hospital São João?", me: FEUP, tools: ["plan_trip"], check: (a) => /walk|a pé|caminh/i.test(a) || "didn't suggest walking" },
+  { q: "Qual o melhor caminho de Aliados para São Bento?", tools: ["plan_trip"], check: (a) => /a pé|caminh|walk/i.test(a) || "didn't suggest walking" },
+  // trains (timetable only)
+  { q: "When is the next train from São Bento to Braga?", tools: [], check: (a) => /timetable|horário|scheduled|programad/i.test(a) || "didn't say it's the timetable" },
+  { q: "How do I get from Campanhã to Aveiro?", tools: ["plan_trip"], check: (a, r) => r.some((t) => t.name === "plan_trip" && (t.result.options || []).some((o) => o.legs.some((l) => l.mode === "train"))) || "no train in the plan" },
 ];
 
 async function callModel(messages) {

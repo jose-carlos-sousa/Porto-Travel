@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createTrip } from "../public/trip.js";
 import { createAgentTools } from "../public/js/agent-tools.js";
+import { encodePlace } from "../public/js/places.js";
 
 globalThis.location = { hash: "#/ask" };
 const LAT = 41.15, LON0 = -8.65, STEP = 0.012;
@@ -319,4 +320,29 @@ test("'me' in other words is never looked up as an address", async () => {
     assert.equal(r.error, "location_unknown", `${phrase}: ${JSON.stringify(r).slice(0, 120)}`);
   }
   assert.equal(geocoded, 0);
+});
+
+test("plan_trip: compares with walking and says when riding is clearly faster", async () => {
+  const { tools } = make();
+  const r = await tools.plan_trip({ from: "S0", to: "S3" });
+  assert.ok(r.walking.minutes >= 40, JSON.stringify(r.walking));
+  const best = r.options[0];
+  assert.equal(best.waitMinutes, 6); // next run at 07:50, clock 07:44
+  assert.equal(best.arriveInMinutes, 12);
+  assert.match(r.advice, /clearly faster/);
+});
+
+test("plan_trip: a short hop recommends walking, not the bus", async () => {
+  const { tools } = make();
+  const near = encodePlace({ kind: "ll", lat: LAT, lon: LON0 + 0.006, label: "Café" }); // ~500 m east of Stop A
+  const r = await tools.plan_trip({ from: "S0", to: near });
+  assert.ok(r.walking.minutes <= 10, JSON.stringify(r.walking));
+  assert.match(r.advice, /recommend walking/i);
+  assert.ok(r.options.some((o) => o.walkOnly), "walking is one of the options");
+});
+
+test("next_departures: says how far the stop is from the user", async () => {
+  const { tools } = make({ me: { lat: LAT, lon: LON0 + 0.003, accuracy: 10, manual: false } });
+  const r = await tools.next_departures({ stop: "S0" });
+  assert.equal(r.walkMinutesFromUser, 4);
 });

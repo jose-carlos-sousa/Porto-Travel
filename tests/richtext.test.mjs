@@ -59,3 +59,10 @@ test("unverified: line names are matched as whole words, case-sensitively for le
   const lines = new Set(["500", "A", "D", "ZM"]);
   assert.deepEqual(unverified("A bus: the 500. Not line D though.", results, lines), ["D"]);
 });
+
+test("unverified: train lines named like places count when the word is in the lookups", () => {
+  const lines = new Set(["204", "Norte", "Braga"]);
+  const results = [{ name: "line_info", result: { stops: ["Zona Industrial Norte", "Amial"] } }];
+  assert.deepEqual(unverified("It stops at Zona Industrial Norte and Amial.", results, lines), []);
+  assert.deepEqual(unverified("Take the Braga line.", results, lines), ["Braga"]);
+});

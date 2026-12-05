@@ -9,7 +9,7 @@ export const WALK_SPEED = 80 / 60 / 1.25; // m/s along the straight line (80 m/m
 export const walkSec = (m) => Math.round(m / WALK_SPEED);
 const ACCESS_M = 1000;      // walk to/from stops at the ends of the trip
 const FOOT_M = 400;         // walk between stops when changing
-const PURE_WALK_M = 2000;   // offer "just walk" up to this
+const PURE_WALK_M = 3000;   // offer "just walk" up to this (~45 min)
 const SAME_STOP_CHANGE = 60;
 const WALK_CHANGE = 120;
 const SHORT = { access: 450, foot: 150 }; // second search that avoids walking
@@ -244,6 +244,7 @@ export function planArriveBy(net, { from, to, arriveBy, maxRides = 3, excludeTri
 }
 
 const SLACK = 20 * 60;
+const WALK_SLACK = 8 * 60; // walking within 8 min of the fastest ride is worth showing
 
 /** Up to 3 labelled suggestions: Fastest, Fewest changes, Least walking. */
 export function pickSuggestions(options, { arriveBy = false } = {}) {
@@ -255,12 +256,21 @@ export function pickSuggestions(options, { arriveBy = false } = {}) {
     ? (a, b) => b.depart - a.depart || a.arrive - b.arrive || a.rides - b.rides
     : (a, b) => a.arrive - b.arrive || a.rides - b.rides || a.walkMeters - b.walkMeters;
   const fastest = [...list].sort(better)[0];
-  const ok = list.filter((o) => (arriveBy ? o.depart >= fastest.depart - SLACK : o.arrive <= fastest.arrive + SLACK));
+  // walking the whole way isn't "fewest changes": it gets its own "Walk" card below
+  const okAll = list.filter((o) => (arriveBy ? o.depart >= fastest.depart - SLACK : o.arrive <= fastest.arrive + SLACK));
+  const rideOk = okAll.filter((o) => o.key !== "walk");
+  const ok = rideOk.length ? rideOk : okAll;
   const fewest = [...ok].sort((a, b) => a.rides - b.rides || better(a, b))[0];
   const leastWalk = [...ok].sort((a, b) => a.walkMeters - b.walkMeters || better(a, b))[0];
   const out = [{ label: "Fastest", option: fastest }];
   if (fewest.key !== fastest.key && fewest.rides < fastest.rides) out.push({ label: "Fewest changes", option: fewest });
   if (!out.some((x) => x.option.key === leastWalk.key) && leastWalk.walkMeters < fastest.walkMeters) out.push({ label: "Least walking", option: leastWalk });
+  // just walking, when it's nearly as good as riding (it's always shown when it's the fastest)
+  const walk = list.find((o) => o.key === "walk");
+  if (walk && !out.some((x) => x.option === walk)
+    && (arriveBy ? walk.depart >= fastest.depart - WALK_SLACK : walk.arrive <= fastest.arrive + WALK_SLACK)) {
+    out.splice(1, 0, { label: "Walk", option: walk });
+  }
   return out;
 }
 

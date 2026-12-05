@@ -2,7 +2,7 @@
 // (stops, lines, timetables, live buses, the trip planner) and return compact JSON
 // for the model, with stable ids and links into the app. Names and schemas are
 // fixed on the server in src/agent/prompt.js.
-import { departuresAt } from "./planner.js";
+import { departuresAt, walkSec } from "./planner.js";
 import { dayTypeFor, isoDate, secondsOfDay } from "./calendar.js";
 import { encodePlace, decodePlace } from "./places.js";
 import { haversine } from "./transit.js";
@@ -182,25 +182,46 @@ export function createAgentTools(ctx) {
     const q = { from: a.ref, to: b.ref, when: w.when };
     const link = trip.tripHash(q);
     const r = await trip.planQuery(q);
-    const base = { from: a.label, to: b.label, when: w.label, ...(w.note ? { note: w.note } : {}), link };
+    // walking the whole way, for comparison (same speed and detour factor as the planner)
+    const directM = Number.isFinite(a.lat) && Number.isFinite(b.lat) ? haversine(a.lat, a.lon, b.lat, b.lon) * 1.25 : null;
+    const walking = directM != null && directM <= 6000 ? { minutes: Math.max(1, Math.round(walkSec(directM / 1.25) / 60)), meters: Math.round(directM) } : null;
+    const base = { from: a.label, to: b.label, when: w.label, ...(w.note ? { note: w.note } : {}), ...(walking ? { walking } : {}), link };
     if (r.status === "here") return { ...base, error: "same_place", hint: "Both places are within about 100 m: no trip needed." };
     if (r.status === "no-location") return { error: "location_unknown", hint: "The user's location isn't known. Ask where they are." };
     if (r.status === "rough-location") return { error: "location_uncertain", hint: "The phone's location is too rough to plan from. Ask for a nearby stop or street." };
     if (r.status === "bad-place") return { error: "place_not_found", hint: "One of the places couldn't be found." };
     if (r.status !== "done") {
+      if (walking && walking.minutes <= 40) return withNote({ ...base, advice: `No transit trip found, but it's a ${walking.minutes}-minute walk: suggest walking.` });
       return withNote({ ...base, error: "no_trip", hint: "The planner found no trip (up to 3 rides, walks up to about 1 km). The places may be too far from the network, or there's no service then." });
     }
+    const arriveBy = w.when.startsWith("arr:");
     const options = r.suggestions.map((s, i) => {
       const o = s.option;
       return {
-        label: s.label, depart: hhmm(o.depart), arrive: hhmm(o.arrive), minutes: Math.round((o.arrive - o.depart) / 60),
+        label: s.label, ...(o.rides ? {} : { walkOnly: true }), depart: hhmm(o.depart), arrive: hhmm(o.arrive), minutes: Math.round((o.arrive - o.depart) / 60),
+        // door to door from the asked time, waiting included (what to compare with walking)
+        ...(arriveBy ? {} : { arriveInMinutes: Math.round((o.arrive - r.nowSec) / 60), waitMinutes: Math.max(0, Math.round((o.depart - r.nowSec) / 60)) }),
         vehicles: o.rides, changes: Math.max(0, o.rides - 1), walkMeters: Math.round(o.walkMeters), legs: o.legs.map((l) => formatLeg(l, b.label)).filter((l) => l.type === "ride" || l.meters >= 60),
         ...(o.status === "live" ? { firstRideLive: true } : {}),
         link: `${trip.tripHash(q, `/${i}`)}&k=${encodeURIComponent(s.id)}`,
       };
     });
     const live = options.some((o) => o.firstRideLive);
-    return withNote({ ...base, source: live ? "timetable+live" : "timetable", options });
+    return withNote({ ...base, source: live ? "timetable+live" : "timetable", options, advice: tripAdvice(options, walking, arriveBy) });
+  }
+
+  /** One plain recommendation for the model: walk when it's about as quick, else the best ride. */
+  function tripAdvice(options, walking, arriveBy) {
+    const rides = options.filter((o) => !o.walkOnly);
+    const best = rides[0];
+    const total = (o) => (arriveBy ? o.minutes : o.arriveInMinutes);
+    if (!best) return walking ? `Walking (${walking.minutes} min) is the best option: no ride gets there sooner. Recommend walking.` : undefined;
+    if (!walking) return `Take the "${best.label}" option.`;
+    const ride = total(best);
+    if (walking.minutes <= ride) return `Walking (${walking.minutes} min) gets there as soon as or sooner than any ride (${ride} min door to door, waiting included): recommend walking.`;
+    if (walking.minutes <= ride + 5 || walking.minutes <= 12) return `Walking takes ${walking.minutes} min, about the same as the best ride (${ride} min door to door): recommend walking, and give the ride as the alternative.`;
+    if (walking.minutes <= 25) return `The ride saves ${walking.minutes - ride} min over walking (${walking.minutes} min): give the ride, and mention walking is an option.`;
+    return `Riding is clearly faster than walking (${walking.minutes} min): give the "${best.label}" option.`;
   }
 
   const lineMatches = (routeId, line) => !line || norm(short(routeId)) === norm(line) || norm(ctx.rid(routeId)) === norm(line);
@@ -270,6 +291,12 @@ export function createAgentTools(ctx) {
       stop: group[0].name, kind: kindOf(group[0]), stopIds: group.map((s) => s.id), link: stopLink(group[0].id),
       date: isoDate(at), dayType: dayTypeFor(at), from: hhmm(t), source: live.length ? "timetable+live" : "timetable", live, scheduled,
     };
+    // how long the user needs to get there, so the model can skip departures they can't catch
+    const me = state.me;
+    if (fromNow && me && (me.manual || !(me.accuracy > ROUGH_M))) {
+      const m = haversine(me.lat, me.lon, group[0].lat, group[0].lon);
+      if (m <= 5000) out.walkMinutesFromUser = walkMin(m);
+    }
     if (group.every((s) => s.mode === "metro")) out.note = "Metro has no live positions: timetable only.";
     else if (group.every((s) => s.mode === "train")) out.note = "CP trains: timetable only (no live delays). Suggest checking the train number on cp.pt.";
     else if (group.every((s) => s.mode === "unir")) out.note = "Unir buses have no live positions: timetable only (from the AMP).";

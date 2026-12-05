@@ -224,6 +224,7 @@ export const PT = {
   "walk only": "só a pé",
   "{d} walk": "{d} a pé",
   "Fastest": "Mais rápida",
+  "Walk": "A pé",
   "Fewest changes": "Menos transbordos",
   "Least walking": "Menos a pé",
   "When": "Quando",

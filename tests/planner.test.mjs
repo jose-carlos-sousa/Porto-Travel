@@ -137,3 +137,13 @@ test("departuresAt: next departures at a stop, soonest first, not where the trip
   assert.equal(d[0].head, "to S2");
   assert.deepEqual(departuresAt(n, "NOPE", H(8)), []);
 });
+
+test("pickSuggestions: walking that is nearly as fast is offered too", () => {
+  const ride = { key: "R1@S0>S1", arrive: H(8, 10), rides: 1, walkMeters: 200, depart: H(8), legs: [] };
+  const walk = { key: "walk", arrive: H(8, 15), rides: 0, walkMeters: 1100, depart: H(8), legs: [] };
+  assert.deepEqual(pickSuggestions([ride, walk]).map((x) => x.label), ["Fastest", "Walk"]);
+  const slowWalk = { ...walk, arrive: H(8, 30) };
+  assert.deepEqual(pickSuggestions([ride, slowWalk]).map((x) => x.label), ["Fastest"]);
+  const fastWalk = { ...walk, arrive: H(8, 5) };
+  assert.equal(pickSuggestions([ride, fastWalk])[0].option.key, "walk");
+});
