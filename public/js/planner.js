@@ -1,4 +1,4 @@
-// Trip planner: RAPTOR over the STCP + Metro timetables (see scripts/lib/timetable.mjs).
+// Trip planner: RAPTOR over the STCP + Metro + CP train timetables (see scripts/lib/timetable.mjs).
 // Pure (no DOM) so it runs in the browser and in Node tests.
 //
 // Times are seconds since midnight of the day being planned; a timetable layer
@@ -54,7 +54,7 @@ export function buildNetwork(stops, layers) {
         let t = row[0] + offset;
         for (let i = 0; i < n; i++) { if (i) t += row[i]; times[i][ti] = t; }
       });
-      const p = { id: net.patterns.length, r: raw.r, h: raw.h, d: raw.d, p: raw.p, mode: raw.mode || "bus", stops: seq, times, nTrips: raw.t.length };
+      const p = { id: net.patterns.length, r: raw.r, h: raw.h, d: raw.d, p: raw.p, mode: raw.mode || "bus", stops: seq, times, nTrips: raw.t.length, nums: raw.n || null };
       seq.forEach((s, pos) => net.byStop[s].push([p.id, pos]));
       net.patterns.push(p);
     }
@@ -176,7 +176,7 @@ function rebuild(net, { from, to, k, stop, tau, parent, egressM }) {
     }
     const { p, trip, boardPos, alightPos } = pa;
     legs.push({
-      type: "ride", route: p.r, mode: p.mode, head: p.h, dir: p.d, pattern: p.p, tripId: tripId(p, trip),
+      type: "ride", route: p.r, mode: p.mode, head: p.h, dir: p.d, pattern: p.p, tripId: tripId(p, trip), ...(p.nums?.[trip] ? { train: p.nums[trip] } : {}),
       board: sid(p.stops[boardPos]), alight: sid(p.stops[alightPos]), boardIdx: boardPos, alightIdx: alightPos,
       start: p.times[boardPos][trip], end: p.times[alightPos][trip], stops: alightPos - boardPos,
       stopIds: p.stops.slice(boardPos, alightPos + 1).map(sid),
@@ -264,7 +264,7 @@ export function pickSuggestions(options, { arriveBy = false } = {}) {
   return out;
 }
 
-/** Timetable departures from a stop at or after `time`: [{route, head, mode, dir, time}], soonest first. */
+/** Timetable departures from a stop at or after `time`: [{route, head, mode, dir, time, train?}], soonest first. */
 export function departuresAt(net, stopId, time, limit = 10) {
   const s = net.idx.get(stopId);
   if (s === undefined) return [];
@@ -274,7 +274,7 @@ export function departuresAt(net, stopId, time, limit = 10) {
     if (pos === p.stops.length - 1) continue; // trips end here
     const first = earliestTrip(p, pos, time, null);
     for (let t = first; t >= 0 && t < p.nTrips && t < first + limit; t++) {
-      out.push({ route: p.r, head: p.h, mode: p.mode, dir: p.d, time: p.times[pos][t] });
+      out.push({ route: p.r, head: p.h, mode: p.mode, dir: p.d, time: p.times[pos][t], ...(p.nums?.[t] ? { train: p.nums[t] } : {}) });
     }
   }
   return out.sort((a, b) => a.time - b.time).slice(0, limit);

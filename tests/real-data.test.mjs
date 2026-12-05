@@ -29,3 +29,26 @@ test("FEUP → Aliados on a weekday morning", { skip: !have && "no built data" }
   assert.ok(opts.some((o) => o.legs.some((l) => l.mode === "metro")), "some option uses the Metro");
   assert.ok(opts.every((o) => o.arrive > 9 * 3600 && o.arrive < 10.5 * 3600));
 });
+
+const SAO_BENTO = { lat: 41.1456, lon: -8.6102 };
+const BRAGA = { lat: 41.5480, lon: -8.4346 }; // Braga station
+
+test("São Bento → Braga takes the train, with its number", { skip: !have && "no built data" }, () => {
+  const net = buildNetwork(load("stops.json"), [{ tt: load("tt-weekday.json"), offset: 0 }]);
+  const opts = plan(net, { from: SAO_BENTO, to: BRAGA, depart: 9 * 3600 });
+  const ride = opts[0]?.legs.find((l) => l.type === "ride");
+  assert.ok(ride, "found a trip");
+  assert.equal(ride.mode, "train");
+  assert.equal(ride.route, "CBraga");
+  assert.match(ride.train, /^\d+$/);
+  assert.ok(opts[0].arrive - opts[0].depart < 90 * 60, "about an hour by train");
+});
+
+test("CP trains are in the data with their stations", { skip: !have && "no built data" }, () => {
+  const routes = load("routes.json");
+  const trains = routes.routes.filter((r) => r.mode === "train").map((r) => r.short);
+  for (const l of ["Braga", "Guimarães", "Marco", "Aveiro", "Leixões"]) assert.ok(trains.includes(l), `line ${l}`);
+  const names = load("stops.json").filter((s) => s.mode === "train").map((s) => s.name);
+  for (const n of ["Porto São Bento", "Porto Campanhã", "Ermesinde", "Espinho"]) assert.ok(names.includes(n), `station ${n}`);
+  assert.ok(routes.meta.feeds.cp?.end, "cp feed validity");
+});

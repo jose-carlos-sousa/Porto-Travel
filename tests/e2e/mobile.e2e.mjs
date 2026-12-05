@@ -34,9 +34,23 @@ for (const width of [360, 390]) {
   };
   const P = `[${width}px]`;
 
-  for (const [n, hash] of [["nearby", "#/"], ["trip", "#/trip"], ["lines", "#/lines"], ["stop", "#/stop/0BLRB"], ["metro-stop", "#/stop/M5766"], ["map", "#/map"], ["ask", "#/ask"]]) {
+  for (const [n, hash] of [["nearby", "#/"], ["trip", "#/trip"], ["lines", "#/lines"], ["stop", "#/stop/0BLRB"], ["metro-stop", "#/stop/M5766"], ["train-station", "#/stop/C94_1008"], ["train-line", "#/line/CBraga"], ["map", "#/map"], ["ask", "#/ask"]]) {
     await check(`${P} ${n} screen fits the width`, async () => { await go(hash); await page.waitForTimeout(600); await noOverflow(n); await shot(n); });
   }
+
+  await check(`${P} train station lists timetable departures with train numbers`, async () => {
+    await go("#/stop/C94_1008");
+    await page.waitForFunction(() => !/Loading timetable/.test(document.querySelector("#view").textContent), null, { timeout: 15000 });
+    const txt = await page.textContent("#view");
+    assert(/Train station|CP train station/.test(txt), "says it's a train station");
+    assert(/train \d+/.test(txt) || /No more departures/.test(txt), "shows train numbers");
+  });
+  await check(`${P} trip São Bento → Braga uses the train`, async () => {
+    await go("#/trip?from=stop:C94_2006&to=stop:C94_29157");
+    await page.waitForFunction(() => document.querySelector(".badge.train") || /No trip found/.test(document.body.textContent), null, { timeout: 20000 });
+    await shot("trip-train");
+    assert(await page.$(".badge.train"), "a train badge in the options");
+  });
 
   await check(`${P} bottom bar shows 5 tabs inside the viewport`, async () => {
     await go("#/");

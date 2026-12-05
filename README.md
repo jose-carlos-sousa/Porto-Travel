@@ -1,9 +1,10 @@
 # Porto Bus Live
 
 Live map of STCP buses in Porto, with nearby stops and arrival estimates, and a
-trip planner for buses + Metro do Porto ("FEUP → home", up to 2 changes).
-Unir (AMP) buses are included by timetable (no live data for them), and the trip planner
-uses STCP and Metro.
+trip planner for buses + Metro do Porto + CP trains ("FEUP → home", up to 2 changes).
+CP trains (the Porto urban lines to Braga, Guimarães, Marco, Aveiro and Leixões, plus regional
+trains on the Douro, Minho, Norte and Vouga lines) and Unir (AMP) buses are included by timetable
+(no live data for them); the trip planner uses STCP, Metro and trains.
 It runs as a Cloudflare Worker and serves a static PWA from `public/`.
 
 **Ask in plain words, in Portuguese or English.** The assistant answers from the app's own
@@ -21,7 +22,7 @@ The home screen puts the Ask box first, then what is leaving from the stops arou
 
 ```bash
 npm install          # also copies Leaflet into public/vendor
-npm run gtfs         # downloads the newest STCP + Metro GTFS and builds public/data/*.json
+npm run gtfs         # downloads the newest STCP + Metro + CP GTFS and builds public/data/*.json
 npm run dev          # http://localhost:8787
 npm test             # unit tests (planner, timetables, calendar, places, sharing, assistant)
 npm run e2e          # phone-size checks in Chrome against the dev server (screenshots in e2e-out/)
@@ -31,6 +32,17 @@ npm run deploy       # needs `npx wrangler login` the first time
 
 `public/data/` is generated but committed so deploys work without a rebuild.
 Run `npm run gtfs` again when STCP or the Metro publish a new feed (STCP publishes often).
+`npm run gtfs -- "" metro.zip` builds with a local Metro zip and downloads the others (the
+portal's newest Metro resource is sometimes a broken zip).
+
+**Trains.** CP publishes one national GTFS (`publico.cp.pt/gtfs/gtfs.zip`) a year ahead;
+`scripts/lib/cp.mjs` keeps the trains that serve the Porto area (and regional trains that call
+at a station of the urban lines, e.g. Marco → Régua), groups them into lines, adds directions and
+straight-line shapes, and restores accents in station names. Long-distance Alfa Pendular and
+Intercidades trains (reserved seats) are left out. Train timetables come from the coming days,
+not the last day of the feed, and keep each trip's train number. There are no live delays:
+Infraestruturas de Portugal's departures board refuses non-browser clients and its robots.txt
+asks bots to stay out, so the app doesn't use it.
 `npm run gtfs -- stcp.zip metro.zip` builds from local zips.
 
 Both feeds on the portal can lag behind: their end dates are in `routes.json` → `meta.feeds`.
@@ -89,7 +101,7 @@ didn't return. It uses ~50 model calls; for repeated runs put `AGENT_PER_MINUTE=
 |---|---|
 | `src/worker.js` | `GET /api/buses` reads STCP's own real-time feed (`stcp.pt/api/network/vehicles`, the one behind stcp.pt's live map; `src/stcp-live.js`) and falls back to the city's FIWARE broker (`vehicleType==bus`) if STCP fails. It keeps only the useful fields, caches for 15 s at the edge (one upstream request per 15 s for everyone) and adds CORS. `GET /api/sharing` does the same for the bike/scooter sharing spots (`src/sharing.js`, cached 60 s). Broker calls are retried once. Everything else comes from static assets. |
 | `GET /api/geocode?q=` | Address search through [Photon](https://photon.komoot.io) (OpenStreetMap data, allows search as you type). Results are limited to the area STCP serves, deduplicated and cached for a day. Photon is a free, fair-use service: for heavy traffic, host your own instance or switch to a paid geocoder. |
-| `scripts/build-gtfs.mjs` | Turns the official STCP and Metro do Porto GTFS (dadosabertos.cm-porto.pt) into `routes.json`, `stops.json` (~2.6k stops/stations plus the lines that serve each one), `patterns.json` (one per shape: polyline, stop order, mean scheduled offsets) and `tt-weekday/saturday/sunday.json` (exact per-trip times, ~60–100 KB gzipped each; see `scripts/lib/timetable.mjs`). Metro IDs are prefixed `M` (`M5766`, route `MD`). |
+| `scripts/build-gtfs.mjs` | Turns the official STCP and Metro do Porto GTFS (dadosabertos.cm-porto.pt) and CP's train GTFS (Porto area only, see `scripts/lib/cp.mjs`) into `routes.json`, `stops.json` (~2.6k stops/stations plus the lines that serve each one), `patterns.json` (one per shape: polyline, stop order, mean scheduled offsets) and `tt-weekday/saturday/sunday.json` (exact per-trip times, ~60–100 KB gzipped each; see `scripts/lib/timetable.mjs`). Metro IDs are prefixed `M` (`M5766`, route `MD`); train IDs `C` (`C94_1008` = Porto São Bento, route `CBraga`). |
 | `public/js/planner.js` | Trip planning with RAPTOR over the timetables: walk ≤ 1 km to/from stops, walk ≤ 400 m between stops when changing, up to 3 rides. Returns Fastest / Fewest changes / Least walking. `calendar.js` picks the day type (PT holidays count as Sunday) and adds yesterday's after-midnight or tomorrow's early runs. `live.js` replaces the first bus's timetable time with its live ETA and drops trips that can no longer be caught. |
 | `public/trip.js` | Trip tab UI: `#/trip?from=…&to=…&when=…`, place picker (`#/trip/pick/from|to|save`), step-by-step details (`#/trip/:n`), trip on the map. Saved places (Home, Work, …) and recent trips live in localStorage (`js/places.js`). Timetables load only when the Trip tab or a Metro station is opened. |
 | `public/js/transit.js` | Logic with no DOM code: snaps each live bus onto its line's shape (route + direction from the feed), then estimates its arrival at a stop from its distance along the shape and the scheduled travel times. |

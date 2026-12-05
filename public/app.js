@@ -30,6 +30,7 @@ const walkMin = (m) => Math.max(1, Math.round((m * 1.25) / 80));
 const ago = (iso) => (Date.now() - Date.parse(iso)) / 1000;
 const fmtAgo = (sec) => (sec < 60 ? t("{n} s ago", { n: Math.round(sec) }) : t("{n} min ago", { n: Math.round(sec / 60) }));
 const norm = (s) => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const TRAIN_SVG = '<svg viewBox="0 0 24 24"><path d="M12 2c-4 0-8 .5-8 4v9.5A3.5 3.5 0 0 0 7.5 19L6 20.5v.5h2l2-2h4l2 2h2v-.5L16.5 19a3.5 3.5 0 0 0 3.5-3.5V6c0-3.5-4-4-8-4Zm-6 5h12v4H6V7Zm1.5 7a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm9 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z"/></svg>';
 const BUS_SVG = '<svg viewBox="0 0 24 24"><path d="M6 2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2l1 3h-2l-1-3H8l-1 3H5l1-3a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm0 2v6h12V4H6Z"/></svg>';
 const STAR_SVG = '<svg viewBox="0 0 24 24"><path d="m12 17.3-6.2 3.7 1.6-7L2 9.2l7.1-.6L12 2l2.9 6.6 7.1.6-5.4 4.8 1.6 7z"/></svg>';
 
@@ -57,7 +58,12 @@ const routeText = (id) => routeOf(id)?.text || "#fff";
 const routeLabel = (id) => routeOf(id)?.short || id;
 const isMetro = (id) => routeOf(id)?.mode === "metro";
 const isUnir = (id) => routeOf(id)?.mode === "unir";
-const badge = (id) => `<span class="badge${isMetro(id) ? " metro" : isUnir(id) ? " unir" : ""}" style="background:${esc(routeColor(id))};color:${esc(routeText(id))}"${isMetro(id) ? ' title="Metro"' : isUnir(id) ? ' title="Unir"' : ""}>${esc(routeLabel(id))}</span>`;
+const isTrain = (id) => routeOf(id)?.mode === "train";
+const badge = (id) => {
+  const kind = isMetro(id) ? "metro" : isUnir(id) ? "unir" : isTrain(id) ? "train" : "";
+  const title = { metro: "Metro", unir: "Unir", train: t("CP train") }[kind];
+  return `<span class="badge${kind ? ` ${kind}` : ""}" style="background:${esc(routeColor(id))};color:${esc(routeText(id))}"${title ? ` title="${esc(title)}"` : ""}>${esc(routeLabel(id))}</span>`;
+};
 const unir = createUnirClient({ API });
 // a stop as a trip-planner place: Unir stops aren't in the planner's network, so use their position
 const stopPlace = (s) => (s.mode === "unir" ? encodePlace({ kind: "ll", lat: s.lat, lon: s.lon, label: s.name }) : `stop:${s.id}`);
@@ -187,8 +193,9 @@ const lineChips = (routes, max = 6) => {
   return `<span class="lchips">${list.slice(0, max).map(badge).join("")}${list.length > max ? `<span class="more">+${list.length - max}</span>` : ""}</span>`;
 };
 const kindIcon = (s) => (s.mode === "metro" ? `<span class="metro-m" aria-hidden="true">M</span>`
-  : s.mode === "unir" ? `<span class="unir-u" aria-hidden="true">U</span>` : `<span class="bus-b" aria-hidden="true">${BUS_SVG}</span>`);
-const kindName = (s) => t(s.mode === "metro" ? "Metro station" : s.mode === "unir" ? "Unir stop" : "STCP stop");
+  : s.mode === "unir" ? `<span class="unir-u" aria-hidden="true">U</span>`
+  : s.mode === "train" ? `<span class="train-t" aria-hidden="true">${TRAIN_SVG}</span>` : `<span class="bus-b" aria-hidden="true">${BUS_SVG}</span>`);
+const kindName = (s) => t(s.mode === "metro" ? "Metro station" : s.mode === "unir" ? "Unir stop" : s.mode === "train" ? "Train station" : "STCP stop");
 // a stop row; `group` = the same stop on both sides of the street, shown once
 const stopRow = (s, group = [s]) => {
   const routes = group.flatMap((x) => x.routes || []);
@@ -325,9 +332,10 @@ function homeAsk() {
     </div>`;
 }
 
-// Metro station: timetable departures (no live data for the Metro)
+// Metro or train station: timetable departures (no live data for the Metro or CP)
 const metroDeps = new Map(); // stopId -> {at, list} | "loading" | {error}
 function metroStop(s) {
+  const train = s.mode === "train";
   let cached = metroDeps.get(s.id);
   if (!cached || (cached.at && Date.now() - cached.at > 60000)) {
     if (cached !== "loading") {
@@ -341,14 +349,14 @@ function metroStop(s) {
   const nowSec = secondsOfDay(new Date());
   const rows = cached?.list?.length ? cached.list.map((d) => `
       <li><a class="row" href="#/line/${encodeURIComponent(d.route)}/${d.dir}">${badge(d.route)}
-        <span class="grow"><div class="title">→ ${esc(d.head)}</div><div class="sub">${trip.clock(d.time)}</div></span>
+        <span class="grow"><div class="title">→ ${esc(d.head)}</div><div class="sub">${trip.clock(d.time)}${d.train ? ` · ${t("train {n}", { n: esc(d.train) })}` : ""}</div></span>
         <span class="right"><span class="eta sched">${fmtEta(Math.max(0, d.time - nowSec))}</span></span></a></li>`).join("")
     : `<li class="empty">${cached?.error ? t("Timetable unavailable ({error})", { error: esc(cached.error) }) : cached ? t("No more departures today.") : t("Loading timetable…")}</li>`;
   const fav = state.favs.has(s.id);
   return `
-    <div class="titlebar"><h1><span class="metro-m" aria-hidden="true">M</span>${esc(s.name)}</h1>
+    <div class="titlebar"><h1>${kindIcon(s)}${esc(s.name)}</h1>
       <button class="star ${fav ? "on" : ""}" data-act="fav" data-id="${esc(s.id)}" aria-label="${fav ? t("Remove from favourites") : t("Add to favourites")}">${STAR_SVG}</button></div>
-    <div class="meta">${t("Metro station · zone {zone}", { zone: esc(s.zone || "–") })}</div>
+    <div class="meta">${train ? t("CP train station") : t("Metro station · zone {zone}", { zone: esc(s.zone || "–") })}</div>
     ${state.me ? `<div class="meta" style="margin-top:4px">${t(state.me.manual ? "{walk} from your spot" : "{walk} from you", { walk: walkInfo(s) })}</div>` : ""}
     <div class="mini-arr metro-lines">${s.routes.map(badge).join("")}</div>
     <h2>${t("Next departures · timetable")}</h2>
@@ -356,7 +364,7 @@ function metroStop(s) {
     <div class="actions">
       <a class="btn" href="${trip.tripHash({ from: "me", to: `stop:${s.id}` })}">${ROUTE_SVG} ${t("Directions to here")}</a>
       <a class="btn ghost mapbtn" href="#/map?stop=${encodeURIComponent(s.id)}">${t("Show on map")}</a></div>
-    <p class="note">${t("Metro times are from the published timetable; there is no live Metro data.")}</p>`;
+    <p class="note">${train ? t("Train times are from CP's published timetable; delays aren't shown. Check the train number on cp.pt before you travel.") : t("Metro times are from the published timetable; there is no live Metro data.")}</p>`;
 }
 
 // Unir line: the stops it serves (AMP publishes no stop order), closest first when we know where you are
@@ -426,7 +434,7 @@ function unirStop(s) {
     <div class="actions">
       <a class="btn" href="${trip.tripHash({ from: "me", to: stopPlace(s) })}">${ROUTE_SVG} ${t("Directions to here")}</a>
       <a class="btn ghost mapbtn" href="#/map?stop=${encodeURIComponent(s.id)}">${t("Show on map")}</a></div>
-    <p class="note">${t("Unir times are from the published timetable (AMP, paragens.amp.pt); Unir has no live bus positions. The trip planner covers STCP and Metro only.")}</p>`;
+    <p class="note">${t("Unir times are from the published timetable (AMP, paragens.amp.pt); Unir has no live bus positions. The trip planner covers STCP, Metro and trains only.")}</p>`;
 }
 
 // ---------- views ----------
@@ -458,7 +466,7 @@ const views = {
       ${favHtml}
       <h2>${t("Closest stops")}</h2>
       ${near.length ? `<ul class="card list">${near.map((g) => stopRow(g.stops[0], g.stops)).join("")}</ul>`
-        : `<div class="card empty">${t("No STCP, Metro or Unir stops within 900 m of this location.")}</div>`}
+        : `<div class="card empty">${t("No STCP, Metro, Unir or train stops within 900 m of this location.")}</div>`}
       <p class="note">${LIVE_()} ${t("= live (bus GPS). Other times are from the timetable.")}</p>`;
   },
 
@@ -470,9 +478,13 @@ const views = {
       return `<a class="linecell" href="#/line/${encodeURIComponent(r.id)}">${badge(r.id)}
         <span class="grow"><div class="sub">${esc(r.long)}</div>${n ? `<div class="sub">${LIVE_()}<b>${t("{n} live", { n })}</b></div>` : ""}</span></a>`;
     };
-    const buses = state.routeList.filter((r) => r.mode !== "metro");
+    const buses = state.routeList.filter((r) => r.mode === "bus");
     const metro = state.routeList.filter((r) => r.mode === "metro");
+    const trains = state.routeList.filter((r) => r.mode === "train");
     return `${metro.length ? `<h2><span class="metro-m small" aria-hidden="true">M</span> Metro</h2><div class="linegrid">${metro.map(cell).join("")}</div>` : ""}
+      ${trains.length ? `<h2><span class="train-t small" aria-hidden="true">${TRAIN_SVG}</span> ${t("CP trains")}</h2>
+      <p class="note">${t("Timetable only: CP Porto urban lines and regional trains.")}</p>
+      <div class="linegrid">${trains.map(cell).join("")}</div>` : ""}
       <h2>${t("STCP buses")}</h2><div class="linegrid">${buses.map(cell).join("")}</div>
       ${state.unirLines?.length ? `<h2><span class="unir-u small" aria-hidden="true">U</span> ${t("Unir buses")}</h2>
       <p class="note">${t("Timetable only: open a stop to see when the bus passes.")}</p>
@@ -483,7 +495,7 @@ const views = {
   stop(id) {
     const s = state.stopById.get(id);
     if (!s) return `<div class="empty">${t("Unknown stop.")}</div>`;
-    if (s.mode === "metro") return metroStop(s);
+    if (s.mode === "metro" || s.mode === "train") return metroStop(s);
     if (s.mode === "unir") return unirStop(s);
     const group = sameStop(s); // both sides of the street
     const nowSec = secondsOfDay(new Date());
@@ -517,7 +529,7 @@ const views = {
     for (const p of pats) if (!main[p.d] || p.n > main[p.d].n) main[p.d] = p;
     const dirs = Object.keys(main).map(Number).sort();
     if (!dirs.length) return `<div class="empty">${t("No route data for this line.")}</div>`;
-    const buses = r.mode === "metro" ? [] : busesOn(r.id);
+    const buses = r.mode === "bus" ? busesOn(r.id) : [];
     // default to the direction with the most live buses
     const liveDir = dirs.map((d) => [d, buses.filter((b) => b.dir === d).length]).sort((a, b) => b[1] - a[1])[0][0];
     const dir = dirArg !== undefined && dirs.includes(Number(dirArg)) ? Number(dirArg) : liveDir;
@@ -545,7 +557,7 @@ const views = {
 
     return `
       <div class="titlebar"><h1>${badge(r.id)} ${esc(r.long)}</h1></div>
-      <div class="meta">${r.mode === "metro" ? t("Metro do Porto · timetable only (no live positions)") : tn(buses.length, "{n} bus live on this line · {k} in this direction", "{n} buses live on this line · {k} in this direction", { k: nHere })}</div>
+      <div class="meta">${r.mode === "metro" ? t("Metro do Porto · timetable only (no live positions)") : r.mode === "train" ? t("CP · timetable only (no live positions)") : tn(buses.length, "{n} bus live on this line · {k} in this direction", "{n} buses live on this line · {k} in this direction", { k: nHere })}</div>
       ${dirs.length > 1 ? `<div class="seg">${dirs.map((d) =>
         `<button class="${d === dir ? "on" : ""}" data-act="dir" data-href="#/line/${encodeURIComponent(r.id)}/${d}">→ ${esc(main[d].h)}</button>`).join("")}</div>` : ""}
       <h2>${t("Towards {head}", { head: esc(p.h) })}</h2>
@@ -608,7 +620,7 @@ const views = {
 };
 
 const trip = createTrip({
-  state, store, API, esc, badge, routeOf, rid, routeColor, routeLabel, fmtDist, get LIVE() { return LIVE_(); }, PIN_SVG, norm, STALE_SEC,
+  state, store, API, esc, badge, routeOf, rid, routeColor, routeLabel, fmtDist, get LIVE() { return LIVE_(); }, PIN_SVG, TRAIN_SVG, norm, STALE_SEC,
   geocode, arrivalsFor, locate: () => locate(), render: (o) => render(o),
 });
 const ask = createAsk({
@@ -751,7 +763,7 @@ function homeMatches(q) {
   if (!n || q.length > 40) return "";
   const routes = [...state.routeList, ...(state.unirLines || [])].filter((r) => norm(r.short) === n || (n.length >= 3 && norm(r.short).startsWith(n))).slice(0, 2);
   const seen = new Set();
-  const MODE = { metro: 0, bus: 1, unir: 2 };
+  const MODE = { metro: 0, train: 0, bus: 1, unir: 2 };
   const rank = (s) => (norm(s.name) === n ? 0 : norm(s.name).startsWith(n) ? 3 : 6) + (MODE[s.mode] ?? 2);
   const stops = n.length < 3 ? [] : [...state.stops, ...state.unirStops]
     .filter((s) => norm(s.name).includes(n))
@@ -835,12 +847,12 @@ function setManualLocation(lat, lon, label) {
 }
 
 // ---------- map (secondary view) ----------
-let map, busLayer, overlay, meLayer, stopsLayer, metroLayer, sharingLayer, sharingBtn;
+let map, busLayer, overlay, meLayer, stopsLayer, metroLayer, trainLayer, sharingLayer, sharingBtn;
 function initMap() {
   map = L.map("map", { zoomControl: false, preferCanvas: true }).setView(PORTO, 13);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> · Data: STCP / Porto Digital / AMP (Unir)',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> · Data: STCP / Porto Digital / AMP (Unir) / CP',
   }).addTo(map);
   L.control.zoom({ position: "bottomright" }).addTo(map);
   overlay = L.layerGroup().addTo(map);
@@ -849,7 +861,13 @@ function initMap() {
   meLayer = L.layerGroup().addTo(map);
   const renderer = L.canvas({ padding: 0.3 });
   metroLayer = L.layerGroup();
+  trainLayer = L.layerGroup();
   for (const s of state.stops) {
+    if (s.mode === "train") {
+      L.circleMarker([s.lat, s.lon], { radius: 5, color: "#1e293b", weight: 2.5, fillColor: "#fff", fillOpacity: 1 })
+        .bindTooltip(`${t("Train")} · ${s.name}`).on("click", (e) => { L.DomEvent.stop(e); onMapStop(s); }).addTo(trainLayer);
+      continue;
+    }
     if (s.mode === "metro") {
       L.circleMarker([s.lat, s.lon], { radius: 6, color: "#fff", weight: 2.5, fillColor: routeColor(s.routes[0]), fillOpacity: 1 })
         .bindTooltip(`Metro · ${s.name}`).on("click", (e) => { L.DomEvent.stop(e); onMapStop(s); }).addTo(metroLayer);
@@ -896,6 +914,8 @@ function syncStopsLayer() {
   if (show !== map.hasLayer(stopsLayer)) { if (show) map.addLayer(stopsLayer); else map.removeLayer(stopsLayer); }
   const showMetro = map.getZoom() >= 12;
   if (showMetro !== map.hasLayer(metroLayer)) { if (showMetro) map.addLayer(metroLayer); else map.removeLayer(metroLayer); }
+  const showTrain = map.getZoom() >= 11;
+  if (showTrain !== map.hasLayer(trainLayer)) { if (showTrain) map.addLayer(trainLayer); else map.removeLayer(trainLayer); }
 }
 
 // ---------- bike & scooter sharing spots (live, from Porto's urban platform) ----------

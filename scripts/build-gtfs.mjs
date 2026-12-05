@@ -1,8 +1,9 @@
 // Builds compact static data for the app from the official STCP and Metro do Porto
-// GTFS feeds published on Porto's open data portal (dadosabertos.cm-porto.pt).
+// GTFS feeds published on Porto's open data portal (dadosabertos.cm-porto.pt), and
+// CP's national train GTFS (publico.cp.pt), cut down to the Porto area (scripts/lib/cp.mjs).
 //
-//   npm run gtfs                              -> download the newest feeds and build
-//   npm run gtfs -- stcp.zip metro.zip        -> build from local zips
+//   npm run gtfs                                -> download the newest feeds and build
+//   npm run gtfs -- stcp.zip metro.zip cp.zip   -> build from local zips
 //
 // Output (public/data/):
 //   routes.json   — lines with colors (bus + metro), feed validity in meta
@@ -18,12 +19,15 @@ import { gzipSync } from "node:zlib";
 import { unzipSync, strFromU8 } from "fflate";
 import { loadZip, rows, encodePolyline, simplify } from "./lib/gtfs.mjs";
 import { serviceDateFor, buildTimetable, toSec } from "./lib/timetable.mjs";
+import { CP_GTFS, prepareCpFeed } from "./lib/cp.mjs";
 
 const OUT = "public/data";
 const DAY_TYPES = ["weekday", "saturday", "sunday"];
 const FEEDS = [
   { key: "stcp", dataset: "horarios-paragens-e-rotas-stcp", prefix: "", mode: "bus", sortBase: 0 },
   { key: "metro", dataset: "horarios-paragens-e-rotas-metro-porto", prefix: "M", mode: "metro", sortBase: 1000 },
+  // CP publishes a year ahead: use the coming days' timetable, not the last one in the feed
+  { key: "cp", url: CP_GTFS, prefix: "C", mode: "train", sortBase: 2000, prepare: prepareCpFeed, trainNumbers: true, fromToday: true },
 ];
 
 const R = 6371000, rad = (d) => (d * Math.PI) / 180;
@@ -49,6 +53,7 @@ function alongShape(pts, dists, p) {
   return best.along;
 }
 
+const fmt8 = (d) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
 const fmtDate = (s) => (s ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : null);
 
 function readFeed(cfg, bytes) {
@@ -187,8 +192,9 @@ const locals = process.argv.slice(2);
 const built = [];
 const meta = { builtAt: new Date().toISOString(), feeds: {} };
 for (const [i, cfg] of FEEDS.entries()) {
-  const { bytes, source } = await loadZip(cfg.dataset, locals[i]);
-  const feed = readFeed(cfg, bytes);
+  const { bytes, source } = await loadZip(cfg.dataset, locals[i], cfg.url);
+  let feed = readFeed(cfg, bytes);
+  if (cfg.prepare) feed = cfg.prepare(feed);
   const s = staticFromFeed(feed);
   feed.stopTimes = s.stopTimes;
   built.push({ feed, ...s });
@@ -213,7 +219,7 @@ meta.timetables = {};
 for (const dayType of DAY_TYPES) {
   const parts = [], dates = {};
   for (const b of built) {
-    const pick = serviceDateFor(b.feed, dayType);
+    const pick = serviceDateFor(b.feed, dayType, b.feed.fromToday ? { from: fmt8(new Date()) } : {});
     if (!pick) { console.warn(`  [${b.feed.key}] no ${dayType} service in feed`); continue; }
     parts.push({ feed: b.feed, services: pick.services });
     dates[b.feed.key] = fmtDate(pick.date);

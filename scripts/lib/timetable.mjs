@@ -5,7 +5,8 @@
 //   { stops: [stopId…],
 //     patterns: [{ r: routeId, h: headsign, d: dir, p: patternsJsonId, mode,
 //                  s: [stopIdx…],              // exact stop sequence
-//                  t: [[dep0, Δ1, Δ2…], …] }] } // per trip, sorted by dep0; seconds
+//                  t: [[dep0, Δ1, Δ2…], …],    // per trip, sorted by dep0; seconds
+//                  n: ["15543", …] }] }        // trains only: the train number of each trip in t
 import { dayTypeFor, ptHolidays, isoDate } from "../../public/js/calendar.js";
 
 export const toSec = (t) => {
@@ -33,9 +34,17 @@ export function activeServices(feed) {
   return byDate;
 }
 
-/** Latest non-holiday date in the feed of the given day type with at least one service, or null. */
-export function serviceDateFor(feed, dayType) {
-  const dates = [...activeServices(feed)].filter(([, s]) => s.size).sort((a, b) => b[0].localeCompare(a[0]));
+/**
+ * Latest non-holiday date in the feed of the given day type with at least one service, or null.
+ * With `from` ("YYYYMMDD"): the first such date on or after it instead (for feeds that publish
+ * a year ahead, like CP's, where the latest dates are the least certain).
+ */
+export function serviceDateFor(feed, dayType, { from } = {}) {
+  let dates = [...activeServices(feed)].filter(([, s]) => s.size).sort((a, b) => b[0].localeCompare(a[0]));
+  if (from) {
+    const later = dates.filter(([d]) => d >= from).reverse();
+    if (later.some(([d]) => dayTypeFor(ymd(d)) === dayType)) dates = later;
+  }
   for (const [date, services] of dates) {
     const d = ymd(date);
     if (ptHolidays(d.getFullYear()).has(isoDate(d))) continue; // holidays run odd mixes of services
@@ -74,11 +83,18 @@ export function buildTimetable(parts) {
       let p = patterns.get(key);
       if (!p) {
         patterns.set(key, (p = { r, h, d, p: t.shape_id ? P + t.shape_id : null, mode: feed.mode, s: seq.map(sIdx), t: [] }));
+        if (feed.trainNumbers) p.n = [];
       }
       p.t.push(list.map((x, i) => (i === 0 ? x[1] : x[1] - list[i - 1][1])));
+      if (p.n) p.n.push(t.trip_short_name || "");
     }
   }
   const out = [...patterns.values()];
-  for (const p of out) p.t.sort((a, b) => a[0] - b[0]);
+  for (const p of out) {
+    if (!p.n) { p.t.sort((a, b) => a[0] - b[0]); continue; }
+    const order = p.t.map((_, i) => i).sort((a, b) => p.t[a][0] - p.t[b][0]);
+    p.t = order.map((i) => p.t[i]);
+    p.n = order.map((i) => p.n[i]);
+  }
   return { stops, patterns: out };
 }

@@ -4,11 +4,17 @@ import { readFileSync } from "node:fs";
 
 const CKAN = "https://dadosabertos.cm-porto.pt/api/3/action/package_show?id=";
 
-/** Newest GTFS zip of a portal dataset, or a local file when `local` is given. */
-export async function loadZip(datasetId, local) {
+/** Newest GTFS zip of a portal dataset (or at `url`), or a local file when `local` is given. */
+export async function loadZip(datasetId, local, url) {
   if (local) {
     console.log("Reading", local);
     return { bytes: new Uint8Array(readFileSync(local)), source: local };
+  }
+  if (url) {
+    console.log(`Downloading ${url} …`);
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`Download failed: ${r.status}`);
+    return { bytes: new Uint8Array(await r.arrayBuffer()), source: url.split("/").pop() };
   }
   console.log(`Looking up newest GTFS for ${datasetId}…`);
   const pkg = await (await fetch(CKAN + datasetId)).json();

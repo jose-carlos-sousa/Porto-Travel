@@ -299,7 +299,7 @@ export function createTrip(ctx, hooks = {}) {
       return head + (rec.length ? `<h2>${t("Recent trips")}</h2><ul class="card list">${rec.map((r) => `
         <li><a class="row" href="${tripHash({ ...q, from: r.from, to: r.to })}"><span class="placeicon">${SVG.clock}</span>
           <span class="grow"><div class="title">${esc(placeLabel(r.to))}</div><div class="sub">${t("from {place}", { place: esc(placeLabel(r.from)) })}</div></span></a></li>`).join("")}</ul>`
-        : `<p class="note">${t("Choose where you want to go. Trips use STCP buses and the Metro, with up to 2 changes.")}</p>`);
+        : `<p class="note">${t("Choose where you want to go. Trips use STCP buses, the Metro and CP trains, with up to 2 changes.")}</p>`);
     }
     const r = resultFor(q);
     let body;
@@ -342,7 +342,7 @@ export function createTrip(ctx, hooks = {}) {
     const title = which === "from" ? t("Choose start") : which === "to" ? t("Where to?") : t("Save a place");
     return `<h1>${title}</h1>
       <label class="search addr">${ctx.PIN_SVG}
-        <input id="pick-q" type="search" placeholder="${t("Address, stop or Metro station")}" autocomplete="off" enterkeyhint="search" aria-label="${t("Search places")}" data-which="${which}" />
+        <input id="pick-q" type="search" placeholder="${t("Address, stop or station")}" autocomplete="off" enterkeyhint="search" aria-label="${t("Search places")}" data-which="${which}" />
       </label>
       <div id="pick-results">${pickResults(which, "")}</div>`;
   }
@@ -354,9 +354,10 @@ export function createTrip(ctx, hooks = {}) {
 
   function stopSub(s) {
     if (s.mode === "metro") return `Metro · ${t("lines {list}", { list: s.routes.map(ctx.routeLabel).map(esc).join(" ") })}`;
+    if (s.mode === "train") return `${t("Train station")} · ${t("lines {list}", { list: s.routes.map(ctx.routeLabel).map(esc).join(", ") })}`;
     return `${t("Stop {code}", { code: esc(s.code) })} · ${t("lines {list}", { list: s.routes.map(ctx.routeLabel).map(esc).join(", ") })}`;
   }
-  const stopIcon = (s) => (s.mode === "metro" ? `<span class="metro-m">M</span>` : ctx.PIN_SVG);
+  const stopIcon = (s) => (s.mode === "metro" ? `<span class="metro-m">M</span>` : s.mode === "train" ? `<span class="train-t">${ctx.TRAIN_SVG}</span>` : ctx.PIN_SVG);
 
   function pickResults(which, text) {
     const n = ctx.norm(text.trim());
@@ -374,7 +375,7 @@ export function createTrip(ctx, hooks = {}) {
     }
     const stops = state.stops
       .filter((s) => ctx.norm(s.name).includes(n) || (s.code && ctx.norm(s.code).startsWith(n)))
-      .sort((a, b) => (b.mode === "metro") - (a.mode === "metro") || (ctx.norm(a.name).startsWith(n) ? 0 : 1) - (ctx.norm(b.name).startsWith(n) ? 0 : 1))
+      .sort((a, b) => (b.mode !== "bus") - (a.mode !== "bus") || (ctx.norm(a.name).startsWith(n) ? 0 : 1) - (ctx.norm(b.name).startsWith(n) ? 0 : 1))
       .slice(0, 8);
     const savedHits = places.saved().filter((p) => ctx.norm(p.name).includes(n));
     let html = "";
@@ -446,7 +447,7 @@ export function createTrip(ctx, hooks = {}) {
           <div class="tl-time">${l.live ? ctx.LIVE : ""}${clock(l.start)}</div>
           <div class="tl-body"><div>
             <div class="tl-line">${badge(l.route)} <span>→ ${esc(l.head)}</span></div>
-            <div class="sub">${t(l.mode === "metro" ? "Metro from {stop}" : "Bus from {stop}", { stop: `<b>${name(l.board)}</b>` })}${l.live ? ` · <span class="livetxt">${l.busId ? t("live, bus {id}", { id: esc(l.busId) }) : t("live")}</span>` : ""}</div>
+            <div class="sub">${t(l.mode === "metro" ? "Metro from {stop}" : l.mode === "train" ? "Train from {stop}" : "Bus from {stop}", { stop: `<b>${name(l.board)}</b>` })}${l.train ? ` · ${t("train {n}", { n: esc(l.train) })}` : ""}${l.live ? ` · <span class="livetxt">${l.busId ? t("live, bus {id}", { id: esc(l.busId) }) : t("live")}</span>` : ""}</div>
             <details><summary>${tn(l.stops, "Ride {n} stop", "Ride {n} stops")} · ${mins(l.end - l.start)} min</summary>
               <ol class="tl-stops">${between.map((id) => `<li>${name(id)}</li>`).join("")}</ol></details>
             <div class="tl-off">${t("Get off at {stop}", { stop: `<b>${name(l.alight)}</b>` })} · ${clock(l.end)}</div>

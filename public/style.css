@@ -221,6 +221,17 @@ h1 .metro-m { width: 30px; height: 30px; }
 }
 h1 .unir-u { width: 30px; height: 30px; }
 
+/* ---------- CP trains (timetable only) ---------- */
+.badge.train { border-radius: 4px; min-width: 40px; padding: 0 7px; font-size: 12px; letter-spacing: 0; }
+.train-t {
+  display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; flex: none;
+  background: #1e293b; color: #fff;
+}
+.train-t svg { width: 18px; height: 18px; fill: currentColor; }
+.train-t.small { width: 18px; height: 18px; vertical-align: -3px; }
+.train-t.small svg { width: 12px; height: 12px; }
+h1 .train-t { width: 30px; height: 30px; }
+
 /* ---------- quick actions on Nearby ---------- */
 .actions.quick { margin-top: 10px; }
 .actions.quick .btn { flex: 1 1 140px; }

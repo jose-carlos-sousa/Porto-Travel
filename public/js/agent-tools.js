@@ -14,7 +14,7 @@ const TIME = /^([01]?\d|2[0-3]):([0-5]\d)$/;
 const DATE = /^\d{4}-\d\d-\d\d$/;
 const ROUGH_M = 1500;
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const FEED_NAMES = { stcp: "STCP bus", metro: "Metro do Porto" };
+const FEED_NAMES = { stcp: "STCP bus", metro: "Metro do Porto", cp: "CP train" };
 const ME_WORDS = new Set(["me", "here", "my location", "current location", "where i am", "aqui", "eu", "minha localizacao", "a minha localizacao", "onde estou"]);
 /** "me", "here", "my current location", "near me", "perto de mim", "user's location"… (normalized text) */
 const isMeText = (n) => ME_WORDS.has(n)
@@ -32,7 +32,7 @@ export function createAgentTools(ctx) {
   const { state, trip, norm } = ctx;
   const now = () => (ctx.now ? ctx.now() : new Date());
   const short = (routeId) => ctx.routeOf(routeId)?.short || String(routeId);
-  const kindOf = (s) => (s.mode === "metro" ? "station" : s.mode === "unir" ? "unir_stop" : "stop");
+  const kindOf = (s) => (s.mode === "metro" ? "station" : s.mode === "train" ? "train_station" : s.mode === "unir" ? "unir_stop" : "stop");
   const allStops = () => (state.unirStops?.length ? [...state.stops, ...state.unirStops] : state.stops);
   // Unir stops aren't in the trip planner's network: plan to/from their position
   const stopRef = (s) => (s.mode === "unir" ? encodePlace({ kind: "ll", lat: s.lat, lon: s.lon, label: s.name }) : `stop:${s.id}`);
@@ -59,7 +59,7 @@ export function createAgentTools(ctx) {
       let score = n === q ? 0 : n.startsWith(q) ? 1 : n.includes(` ${q}`) || n.includes(`.${q}`) ? 2 : n.includes(q) ? 3 : -1;
       if (score < 0 && norm(s.code || s.id) === q) score = 0;
       if (score < 0) continue;
-      out.push({ stop: s, score: score - (s.mode === "metro" ? 0.5 : 0) + (s.mode === "unir" ? 0.25 : 0) });
+      out.push({ stop: s, score: score - (s.mode === "metro" || s.mode === "train" ? 0.5 : 0) + (s.mode === "unir" ? 0.25 : 0) });
     }
     return out.sort((a, b) => a.score - b.score || a.stop.name.length - b.stop.name.length || a.stop.id.localeCompare(b.stop.id)).slice(0, limit);
   }
@@ -166,7 +166,7 @@ export function createAgentTools(ctx) {
     if (l.type === "ride") {
       return {
         type: "ride", mode: l.mode, line: short(l.route), headsign: l.head, board: stopName(l.board), alight: stopName(l.alight),
-        depart: hhmm(l.start), arrive: hhmm(l.end), stops: l.stops, ...(l.live ? { live: true } : {}),
+        depart: hhmm(l.start), arrive: hhmm(l.end), stops: l.stops, ...(l.train ? { trainNumber: l.train } : {}), ...(l.live ? { live: true } : {}),
       };
     }
     return { type: "walk", minutes: Math.max(1, Math.round((l.end - l.start) / 60)), meters: Math.round(l.meters), to: l.to?.stopId ? stopName(l.to.stopId) : destination };
@@ -260,7 +260,7 @@ export function createAgentTools(ctx) {
       .sort((a, b) => a.time - b.time)
       .filter((d) => { const k = `${d.route}|${d.head}|${d.time}`; if (seen.has(k)) return false; seen.add(k); return true; })
       .slice(0, 12)
-      .map((d) => ({ line: short(d.route), ...(d.unir ? { network: "Unir" } : {}), headsign: d.head, time: hhmm(d.time), inMinutes: Math.round((d.time - t) / 60) }));
+      .map((d) => ({ line: short(d.route), ...(d.unir ? { network: "Unir" } : d.mode === "train" ? { network: "CP train", trainNumber: d.train } : {}), headsign: d.head, time: hhmm(d.time), inMinutes: Math.round((d.time - t) / 60) }));
     const live = !fromNow ? [] : group.filter((s) => s.mode === "bus").flatMap((s) => ctx.arrivalsFor(s.id, 20))
       .filter((a) => a.age <= ctx.STALE_SEC && lineMatches(a.bus.route, lineQ))
       .sort((a, b) => a.eta - b.eta)
@@ -271,6 +271,7 @@ export function createAgentTools(ctx) {
       date: isoDate(at), dayType: dayTypeFor(at), from: hhmm(t), source: live.length ? "timetable+live" : "timetable", live, scheduled,
     };
     if (group.every((s) => s.mode === "metro")) out.note = "Metro has no live positions: timetable only.";
+    else if (group.every((s) => s.mode === "train")) out.note = "CP trains: timetable only (no live delays). Suggest checking the train number on cp.pt.";
     else if (group.every((s) => s.mode === "unir")) out.note = "Unir buses have no live positions: timetable only (from the AMP).";
     else if (fromNow && !live.length) out.note = "No live buses are heading here right now; times are from the timetable.";
     const endsHere = (s) => {
@@ -278,7 +279,7 @@ export function createAgentTools(ctx) {
       return i !== undefined && net.byStop[i].length > 0 && net.byStop[i].every(([pid, pos]) => pos === net.patterns[pid].stops.length - 1);
     };
     if (unirNote) out.note = `${out.note ? out.note + " " : ""}${unirNote}`;
-    if (unirStops.length) out.unirNote = "Unir buses aren't in the trip planner; plan_trip only uses STCP and Metro.";
+    if (unirStops.length) out.unirNote = "Unir buses aren't in the trip planner; plan_trip only uses STCP, Metro and CP trains.";
     if (!scheduled.length && !unirStops.length && group.every(endsHere)) {
       out.terminus = true;
       out.note = `${out.note ? out.note + " " : ""}This is the last stop of the lines that come here, so nothing departs from it. Look for a nearby stop with the same name, or use plan_trip.`;
@@ -293,7 +294,7 @@ export function createAgentTools(ctx) {
     const route = ctx.routeOf(q) || ctx.routeOf(q.toUpperCase()) || state.routeList.find((r) => norm(r.short) === norm(q));
     if (!route) {
       const similar = state.routeList.filter((r) => norm(r.long || "").includes(norm(q))).slice(0, 5).map((r) => r.short);
-      return { error: "line_not_found", line: q, ...(similar.length ? { similar } : {}), hint: "Lines are named like 200, 500, ZM, 1M, Metro A–F, or Unir 4-digit numbers like 5002." };
+      return { error: "line_not_found", line: q, ...(similar.length ? { similar } : {}), hint: "Lines are named like 200, 500, ZM, 1M, Metro A–F, CP train lines (Braga, Guimarães, Marco, Aveiro, Leixões, Douro, Minho, Norte, Vouga), or Unir 4-digit numbers like 5002." };
     }
     if (route.mode === "unir") {
       const at = (state.unirStops || []).filter((s) => s.routes.includes(route.id));
@@ -315,18 +316,19 @@ export function createAgentTools(ctx) {
       return { headsign: p.h, stopCount: names.length, stops: names.length > 70 ? [...names.slice(0, 35), "…", ...names.slice(-34)] : names };
     });
     const nowMs = now().getTime();
-    const liveBuses = route.mode === "metro" ? null
+    const liveBuses = route.mode !== "bus" ? null
       : state.buses.filter((b) => ctx.rid(b.route) === route.id && (nowMs - Date.parse(b.ts)) / 1000 <= ctx.STALE_SEC).length;
     const out = { line: route.short, name: route.long, mode: route.mode, directions, liveBuses, link: `#/line/${encodeURIComponent(route.id)}` };
     if (route.mode === "metro") out.note = "Metro has no live positions.";
+    if (route.mode === "train") out.note = "CP train line: timetable only, no live positions or delays.";
     return out;
   }
 
   async function nearby_stops({ place, mode } = {}) {
     const p = await resolvePlace(place || "me");
     if (p.error) return p;
-    const want = mode === "bus" || mode === "metro" || mode === "unir" ? mode : "any";
-    const maxM = want === "metro" ? 3000 : want === "unir" ? 1500 : 800;
+    const want = ["bus", "metro", "unir", "train"].includes(mode) ? mode : "any";
+    const maxM = want === "metro" || want === "train" ? 3000 : want === "unir" ? 1500 : 800;
     const list = [];
     for (const s of allStops()) {
       if (want !== "any" && s.mode !== want) continue;
@@ -337,7 +339,7 @@ export function createAgentTools(ctx) {
     list.sort((a, b) => a.m - b.m);
     const stops = list.slice(0, 8).map(({ s, m }) => ({ id: s.id, name: s.name, kind: kindOf(s), lines: linesAt(s), meters: Math.round(m), walkMinutes: walkMin(m), link: stopLink(s.id) }));
     const out = { near: p.label, stops };
-    if (!stops.length) out.note = `No ${want === "any" ? "stops or stations" : want === "metro" ? "Metro stations" : want === "unir" ? "Unir stops" : "STCP bus stops"} within ${maxM >= 1000 ? `${maxM / 1000} km` : `${maxM} m`}.`;
+    if (!stops.length) out.note = `No ${want === "any" ? "stops or stations" : want === "metro" ? "Metro stations" : want === "train" ? "train stations" : want === "unir" ? "Unir stops" : "STCP bus stops"} within ${maxM >= 1000 ? `${maxM / 1000} km` : `${maxM} m`}.`;
     return out;
   }
 

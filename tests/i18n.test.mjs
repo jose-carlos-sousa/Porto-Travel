@@ -18,7 +18,7 @@ const keysIn = (src) => {
 test("every text shown through t()/tn() has a Portuguese version", () => {
   const html = readFileSync("public/index.html", "utf8");
   const missing = [];
-  for (const f of FILES) for (const k of keysIn(readFileSync(f, "utf8"))) if (/[A-Za-z]{2}/.test(k) && !(k in PT) && !/^(me|now|dep|arr|trip-\w+|stop|bus|metro|unir|home|work|star|picked on map)$/.test(k)) missing.push(`${f}: ${k}`);
+  for (const f of FILES) for (const k of keysIn(readFileSync(f, "utf8"))) if (/[A-Za-z]{2}/.test(k) && !(k in PT) && !/^(me|now|dep|arr|trip-\w+|stop|bus|metro|unir|train|home|work|star|picked on map)$/.test(k)) missing.push(`${f}: ${k}`);
   for (const m of html.matchAll(/data-t="([^"]+)"/g)) if (!(m[1] in PT)) missing.push(`index.html: ${m[1]}`);
   assert.deepEqual(missing, []);
 });
