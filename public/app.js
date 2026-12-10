@@ -11,6 +11,7 @@ import { createPoller } from "./js/poller.js";
 import { departuresAt } from "./js/planner.js";
 import { mergeDepartures, nearBoard, groupByName } from "./js/board.js";
 import { t, tn, initLang, setLang, getLang, onLang } from "./js/i18n.js";
+import { createLiveFeed, metroRouteId } from "./js/mqtt-live.js";
 import { vehicleIcon, bearingBetween, shortestAngle, lerpLatLng, arrowRadius, PILL_ZOOM } from "./js/markers.js";
 initLang();
 
@@ -42,6 +43,7 @@ const store = {
 
 // ---------- state ----------
 const state = {
+  trains: new Map(), // live Metro trains from Porto Digital: id -> { id, route, dir, lat, lon, bearing, head, ts }
   routes: new Map(), routeByShort: new Map(), routeList: [], meta: null,
   stops: [], stopById: new Map(), unirStops: [],
   patternsByRoute: new Map(), patternById: new Map(),
@@ -365,7 +367,7 @@ function metroStop(s) {
     <div class="actions">
       <a class="btn" href="${trip.tripHash({ from: "me", to: `stop:${s.id}` })}">${ROUTE_SVG} ${t("Directions to here")}</a>
       <a class="btn ghost mapbtn" href="#/map?stop=${encodeURIComponent(s.id)}">${t("Show on map")}</a></div>
-    <p class="note">${train ? t("Train times are from CP's published timetable; delays aren't shown. Check the train number on cp.pt before you travel.") : t("Metro times are from the published timetable; there is no live Metro data.")}</p>`;
+    <p class="note">${train ? t("Train times are from CP's published timetable; delays aren't shown. Check the train number on cp.pt before you travel.") : (liveTrains().length ? t("Metro times are from the published timetable. Trains on the map are live.") : t("Metro times are from the published timetable; there is no live Metro data."))}</p>`;
 }
 
 // Unir line: its stops in travel order per direction (from the AMP timetables);
@@ -576,7 +578,7 @@ const views = {
 
     return `
       <div class="titlebar"><h1>${badge(r.id)} ${esc(r.long)}</h1></div>
-      <div class="meta">${r.mode === "metro" ? t("Metro do Porto · timetable only (no live positions)") : r.mode === "train" ? t("CP · timetable only (no live positions)") : tn(buses.length, "{n} bus live on this line · {k} in this direction", "{n} buses live on this line · {k} in this direction", { k: nHere })}</div>
+      <div class="meta">${r.mode === "metro" ? (liveTrains(r.id).length ? tn(liveTrains(r.id).length, "Metro do Porto · {n} train live on this line", "Metro do Porto · {n} trains live on this line") : t("Metro do Porto · timetable only (no live positions)")) : r.mode === "train" ? t("CP · timetable only (no live positions)") : tn(buses.length, "{n} bus live on this line · {k} in this direction", "{n} buses live on this line · {k} in this direction", { k: nHere })}</div>
       ${dirs.length > 1 ? `<div class="seg">${dirs.map((d) =>
         `<button class="${d === dir ? "on" : ""}" data-act="dir" data-href="#/line/${encodeURIComponent(r.id)}/${d}">→ ${esc(main[d].h)}</button>`).join("")}</div>` : ""}
       <h2>${t("Towards {head}", { head: esc(p.h) })}</h2>
@@ -1012,7 +1014,7 @@ function showMap(params) {
   }
 
   // Live vehicles: line-number pills with a heading arrow, dots when zoomed out
-  lastVehicles = { list: liveVehicles().filter((v) => !line || rid(v.route) === rid(line)), selected: busId };
+  lastVehicles = { line, list: liveVehicles(line), selected: busId };
   syncVehicles();
 
   meLayer.clearLayers();
@@ -1038,15 +1040,49 @@ function showMap(params) {
 // One Leaflet marker per vehicle, kept across refreshes so it can glide to its
 // new position and turn its arrow instead of being redrawn.
 const vehMarkers = new Map(); // id -> { m, lat, lon, heading, rot, key, href }
-let lastVehicles = { list: [], selected: null };
+let lastVehicles = { line: null, list: [], selected: null };
 const GLIDE_MS = 1000;
 
-/** Everything live on the map, in one shape. */
-function liveVehicles() {
-  return state.buses.map((b) => ({
+/** Everything live on the map, in one shape (optionally one line only). */
+function liveVehicles(line = null) {
+  const buses = state.buses.map((b) => ({
     id: b.id, route: b.route, lat: b.lat, lon: b.lon, bearing: b.bearing, ts: b.ts, glyph: "bus",
     tip: `${routeLabel(b.route)}${b.matches?.[0] ? ` → ${b.matches[0].p.h}` : ""}`, href: `#/bus/${encodeURIComponent(b.id)}`,
   }));
+  const trains = liveTrains().map((x) => ({
+    id: `metro:${x.id}`, route: x.route, lat: x.lat, lon: x.lon, bearing: x.bearing, ts: x.ts, glyph: "train",
+    tip: `Metro ${routeLabel(x.route)}${x.head ? ` → ${x.head}` : ""}`, href: `#/line/${encodeURIComponent(x.route)}`,
+  }));
+  return [...buses, ...trains].filter((v) => !line || rid(v.route) === rid(line));
+}
+
+// ---------- live Metro trains (Porto Digital MQTT) ----------
+const TRAIN_TTL_SEC = 120;
+let trainFeed = null, trainRedraw = null;
+function liveTrains(route = null) {
+  const out = [];
+  for (const [id, x] of state.trains) {
+    if (ago(x.ts) > TRAIN_TTL_SEC) { state.trains.delete(id); continue; }
+    if (!route || x.route === route) out.push(x);
+  }
+  return out;
+}
+function startTrainFeed() {
+  if (trainFeed || typeof WebSocket === "undefined") return;
+  trainFeed = createLiveFeed({
+    topic: "/gtfsrt/vp/1/#",
+    onVehicle: ({ topic, vehicle }) => {
+      const route = metroRouteId(topic?.route || vehicle.route, state.routes);
+      const id = topic?.vehicle || vehicle.id;
+      if (!route || !id) return;
+      state.trains.set(id, { id, route, dir: topic?.dir ?? vehicle.dir, lat: vehicle.lat, lon: vehicle.lon,
+        bearing: Number.isFinite(vehicle.bearing) && vehicle.bearing ? vehicle.bearing : null, head: topic?.head || vehicle.head, ts: new Date().toISOString() });
+      trainRedraw ??= setTimeout(() => {
+        trainRedraw = null;
+        if (map && $("map")?.offsetParent !== null) { lastVehicles.list = liveVehicles(lastVehicles.line); syncVehicles(); }
+      }, 2000);
+    },
+  });
 }
 
 function glide(e, to) {
@@ -1109,6 +1145,7 @@ setInterval(() => { if (!document.hidden) refreshBuses(); }, REFRESH_MS);
   try { await loadStatic(); } catch (e) { setStatus(e.message, true); return; }
   render();
   loadUnir();
+  startTrainFeed();
   await refreshBuses();
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("/sw.js").catch(() => {});
 })();

@@ -436,3 +436,5 @@ h1 .train-t { width: 30px; height: 30px; }
   filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff); }
 .veh:has(.veh-dot) .veh-arrow::before { left: -4px; top: calc(-1 * var(--r) - 6px); border-width: 0 4px 6px; }
 .veh.sel .veh-pill { box-shadow: 0 0 0 3px rgba(37, 99, 235, .45), 0 3px 8px rgba(15, 23, 42, .4); }
+.veh-train .veh-pill { border-radius: 7px; }
+.veh-train .veh-dot { border-radius: 4px; }
