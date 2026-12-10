@@ -50,6 +50,7 @@ export const PT = {
   "Other stops on some trips": "Outras paragens de algumas viagens",
   "Metrobus times are approximate: Metro do Porto publishes only the frequency.": "Os horários do Metrobus são aproximados: a Metro do Porto só publica a frequência.",
   "Metrobus stop": "Paragem Metrobus",
+  "DTS (Douro, Tâmega e Sousa) · timetable only (no live positions)": "DTS (Douro, Tâmega e Sousa) · só horário (sem posições em direto)",
   "DTS buses (Douro, Tâmega e Sousa)": "Autocarros DTS (Douro, Tâmega e Sousa)",
   "Timetable only: Felgueiras, Amarante, Penafiel, Paredes, Lousada and the rest of Tâmega e Sousa.": "Só horários: Felgueiras, Amarante, Penafiel, Paredes, Lousada e o resto do Tâmega e Sousa.",
   "DTS stop (Douro, Tâmega e Sousa)": "Paragem DTS (Douro, Tâmega e Sousa)",

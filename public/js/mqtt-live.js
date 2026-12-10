@@ -115,23 +115,28 @@ export const metroRouteId = (route, routes) => (route && routes.has(`M${route}`)
 
 /**
  * Keeps a subscription open; onVehicle({ topic, vehicle }) per vehicle position.
- * Reconnects after 5 s, doubling up to 60 s; close() stops for good.
+ * Reconnects after 5 s, doubling up to 60 s; a connection silent for 90 s is closed
+ * (a phone switching networks can leave a socket "open" but dead); close() stops for good.
  */
 export function createLiveFeed({ url = PORTO_DIGITAL_MQTT, topic, onVehicle, WebSocketImpl = globalThis.WebSocket,
-  setTimeoutFn = (fn, ms) => setTimeout(fn, ms), setIntervalFn = (fn, ms) => setInterval(fn, ms), clearIntervalFn = (h) => clearInterval(h) } = {}) {
-  let ws = null, closed = false, delay = 5000, rest = new Uint8Array(), ping = null;
+  setTimeoutFn = (fn, ms) => setTimeout(fn, ms), setIntervalFn = (fn, ms) => setInterval(fn, ms), clearIntervalFn = (h) => clearInterval(h), now = () => Date.now() } = {}) {
+  let ws = null, closed = false, delay = 5000, rest = new Uint8Array(), ping = null, lastRx = 0;
   const open = () => {
     if (closed) return;
     try { ws = new WebSocketImpl(url, "mqtt"); } catch { return retry(); }
     ws.binaryType = "arraybuffer";
     ws.onopen = () => ws.send(encodeConnect(`porto-travel-${Math.random().toString(36).slice(2, 10)}`));
     ws.onmessage = (ev) => {
+      lastRx = now();
       const chunk = new Uint8Array(ev.data);
       const all = rest.length ? Uint8Array.from([...rest, ...chunk]) : chunk;
       const { packets, rest: r } = decodePackets(all);
       rest = r.length ? Uint8Array.from(r) : new Uint8Array();
       for (const p of packets) {
-        if (p.type === 2) { delay = 5000; ws.send(encodeSubscribe(1, topic)); ping = setIntervalFn(() => ws?.send(PINGREQ), 45000); }
+        if (p.type === 2) { delay = 5000; ws.send(encodeSubscribe(1, topic)); ping = setIntervalFn(() => {
+          if (now() - lastRx > 90000) { try { ws?.close(); } catch {} return; }
+          ws?.send(PINGREQ);
+        }, 30000); }
         else if (p.type === 3) {
           const t = parseVpTopic(p.topic);
           for (const vehicle of decodeVehiclePositions(p.payload)) onVehicle({ topic: t, vehicle });

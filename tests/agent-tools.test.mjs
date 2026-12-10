@@ -21,12 +21,14 @@ const route = { id: "R1", short: "R1", long: "STOP A - STOP D", mode: "bus", col
 const pattern = { id: "R1_0", r: "R1", d: 0, h: "to Stop D", n: 19, mode: "bus", stops: [["S0", 0, 0], ["S1", 1000, 120], ["S2", 2000, 240], ["S3", 3000, 360]] };
 const memStore = () => { const m = new Map(); return { get: (k, d) => (m.has(k) ? structuredClone(m.get(k)) : d), set: (k, v) => m.set(k, structuredClone(v)) }; };
 
-function make({ me = null, live = [], meta = null, buses = [], geo = [] } = {}) {
+function make({ me = null, live = [], meta = null, buses = [], geo = [], routeExtra = {}, more = [] } = {}) {
+  const route1 = { ...route, ...routeExtra };
   const clock = new Date(2026, 11, 3, 7, 44, 0);
   globalThis.fetch = async () => ({ ok: true, json: async () => structuredClone(tt) });
   const state = {
     stops, stopById: new Map(stops.map((s) => [s.id, s])), me, meta,
-    routes: new Map([["R1", route]]), routeByShort: new Map([["R1", route]]), routeList: [route],
+    routes: new Map([["R1", route1], ...more.map((r) => [r.id, r])]), routeByShort: new Map([...more.map((r) => [r.short, r]), ["R1", route1]]),
+    routeList: [...more, route1],
     patternsByRoute: new Map([["R1", [pattern]]]), patternById: new Map([["R1_0", pattern]]), buses,
   };
   const routeOf = (id) => state.routes.get(String(id)) || state.routeByShort.get(String(id));
@@ -374,4 +376,30 @@ test("next_departures: to keeps only lines that go there", async () => {
   const back = await tools.next_departures({ stop: "S2", to: "S0" }); // R1 only runs S0 → S3
   assert.equal(back.scheduled.length, 0);
   assert.match(back.toNote, /plan_trip/);
+});
+
+test("DTS and Metrobus rides say so: network, approximate times, no live count", async () => {
+  const dts = make({ routeExtra: { op: "DTS" } });
+  const d = await dts.tools.next_departures({ stop: "S1" });
+  assert.equal(d.scheduled[0].network, "DTS");
+  const plan = await dts.tools.plan_trip({ from: "stop:S0", to: "stop:S3" });
+  const ride = plan.options[0].legs.find((l) => l.type === "ride");
+  assert.equal(ride.network, "DTS");
+  const li = await dts.tools.line_info({ line: "R1" });
+  assert.equal(li.network, "DTS");
+  assert.equal(li.liveBuses, null);
+  assert.match(li.note, /timetable only/i);
+
+  const mb = make({ routeExtra: { approx: true } });
+  const m = await mb.tools.next_departures({ stop: "S1" });
+  assert.equal(m.scheduled[0].approximate, true);
+  assert.match((await mb.tools.line_info({ line: "R1" })).note, /approximate/i);
+});
+
+test("line_info: mentions another network's line with the same number", async () => {
+  const other = { id: "DX1", short: "R1", long: "Felgueiras - Vizela", mode: "bus", op: "DTS", color: "#a00" };
+  const { tools } = make({ more: [other] });
+  const li = await tools.line_info({ line: "R1" });
+  assert.equal(li.name, "STOP A - STOP D");
+  assert.deepEqual(li.sameNumberElsewhere, [{ network: "DTS", name: "Felgueiras - Vizela", link: "#/line/DX1" }]);
 });

@@ -247,7 +247,7 @@ export function createTrip(ctx, hooks = {}) {
       o.walkMeters >= 60 ? t("{d} walk", { d: ctx.fmtDist(o.walkMeters) }) : ""].filter(Boolean).join(" · ");
     return `<li><a class="row suggestion" href="${tripHash(r.q, `/${i}`)}&k=${encodeURIComponent(s.id)}" data-key="${esc(o.key)}" data-depart="${o.depart}">
       <span class="grow">
-        <div class="sg-top"><span class="sg-label">${esc(t(s.label))}</span><span class="sg-times" data-arrive="${o.arrive}">${clock(o.depart)} → ${clock(o.arrive)}</span></div>
+        <div class="sg-top"><span class="sg-label">${esc(t(s.label))}</span><span class="sg-times" data-arrive="${o.arrive}">${o.legs.some((l) => l.type === "ride" && ctx.routeOf(l.route)?.approx) ? "≈" : ""}${clock(o.depart)} → ${clock(o.arrive)}</span></div>
         <div class="legs">${legChips(o)}</div>
         <div class="sub">${meta}${liveNote(o)}</div>
       </span>

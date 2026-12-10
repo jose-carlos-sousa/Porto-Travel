@@ -105,3 +105,23 @@ test("createLiveFeed: connects, subscribes after CONNACK, hands over vehicles, r
   sockets.at(-1).onclose?.();
   assert.equal(timers.length, n, "no reconnect after close()");
 });
+
+test("createLiveFeed: a silent connection is closed after 90 s so it reconnects", () => {
+  const sockets = [], intervals = [];
+  let now = 0;
+  class FakeWS {
+    constructor() { this.sent = []; this.closed = 0; sockets.push(this); }
+    send(b) { this.sent.push(b); }
+    close() { this.closed++; this.onclose?.(); }
+  }
+  createLiveFeed({ topic: "t", onVehicle: () => {}, WebSocketImpl: FakeWS, now: () => now,
+    setTimeoutFn: () => {}, setIntervalFn: (fn, ms) => { intervals.push([fn, ms]); return intervals.length; }, clearIntervalFn: () => {} });
+  const ws = sockets[0];
+  ws.onopen();
+  ws.onmessage({ data: Uint8Array.from([0x20, 2, 0, 0]).buffer });
+  const tick = () => intervals.forEach(([fn]) => fn());
+  now = 60000; tick();
+  assert.equal(ws.closed, 0, "quiet for 60 s is fine");
+  now = 95000; tick();
+  assert.equal(ws.closed, 1, "quiet for over 90 s: closed");
+});

@@ -219,9 +219,11 @@ const sameStop = (s) => [s, ...[...state.stops, ...state.unirStops].filter((x) =
 function depTime(d, nowSec, cls = "") {
   const sec = Math.max(0, d.t - nowSec);
   if (d.live) return `<span class="eta ${sec < 60 ? "now" : ""} ${cls}">${LIVE_()}${fmtEta(sec)}</span>`;
-  return `<span class="eta sched ${cls}">${sec < 3600 ? fmtEta(sec) : trip.clock(d.t)}</span>`;
+  return `<span class="eta sched ${cls}">${approxMark(d)}${sec < 3600 ? fmtEta(sec) : trip.clock(d.t)}</span>`;
 }
-const thenTxt = (d, nowSec) => (d ? `<div class="then">${t("then {time}", { time: d.t - nowSec < 3600 ? `${Math.round((d.t - nowSec) / 60)} min` : trip.clock(d.t) })}</div>` : "");
+// "≈ " before times of routes whose timetable is an estimate (Metrobus)
+const approxMark = (d) => (routeOf(d.route)?.approx ? "≈ " : "");
+const thenTxt = (d, nowSec) => (d ? `<div class="then">${t("then {time}", { time: approxMark(d) + (d.t - nowSec < 3600 ? `${Math.round((d.t - nowSec) / 60)} min` : trip.clock(d.t)) })}</div>` : "");
 
 // "Next departures near you": live where buses report, timetable otherwise (built in the background)
 const nearCache = { loc: "", key: "", rows: null, busy: false };
@@ -539,7 +541,7 @@ const views = {
       <h2>${t("Next departures")}</h2>
       <ul class="card list">${deps === null ? `<li class="empty">${t("Loading timetable…")}</li>` : deps.length ? deps.map((d) => `
         <li><a class="row" href="${d.busId ? `#/bus/${encodeURIComponent(d.busId)}` : `#/line/${encodeURIComponent(d.route)}`}">${badge(d.route)}
-          <span class="grow"><div class="title">→ ${esc(d.head)}</div><div class="sub">${d.live ? t("live") : `${routeOf(d.route)?.approx ? "≈ " : ""}${trip.clock(d.t)}`}</div></span>
+          <span class="grow"><div class="title">→ ${esc(d.head)}</div><div class="sub">${d.live ? t("live") : `${approxMark(d)}${trip.clock(d.t)}`}</div></span>
           <span class="right">${depTime(d, nowSec)}</span></a></li>`).join("") : `<li class="empty">${t("No more departures today.")}</li>`}</ul>
       <div class="actions">
         <a class="btn" href="${trip.tripHash({ from: "me", to: `stop:${id}` })}">${ROUTE_SVG} ${t("Directions to here")}</a>
@@ -585,7 +587,7 @@ const views = {
 
     return `
       <div class="titlebar"><h1>${badge(r.id)} ${esc(r.long)}</h1></div>
-      <div class="meta">${r.mode === "metro" ? (liveTrains(r.id).length ? tn(liveTrains(r.id).length, "Metro do Porto · {n} train live on this line", "Metro do Porto · {n} trains live on this line") : t("Metro do Porto · timetable only (no live positions)")) : r.mode === "train" ? t("CP · timetable only (no live positions)") : r.approx ? t("Metrobus · approximate times (Metro do Porto publishes only the frequency)") : tn(buses.length, "{n} bus live on this line · {k} in this direction", "{n} buses live on this line · {k} in this direction", { k: nHere })}</div>
+      <div class="meta">${r.mode === "metro" ? (liveTrains(r.id).length ? tn(liveTrains(r.id).length, "Metro do Porto · {n} train live on this line", "Metro do Porto · {n} trains live on this line") : t("Metro do Porto · timetable only (no live positions)")) : r.mode === "train" ? t("CP · timetable only (no live positions)") : r.approx ? t("Metrobus · approximate times (Metro do Porto publishes only the frequency)") : r.op === "DTS" ? t("DTS (Douro, Tâmega e Sousa) · timetable only (no live positions)") : tn(buses.length, "{n} bus live on this line · {k} in this direction", "{n} buses live on this line · {k} in this direction", { k: nHere })}</div>
       ${dirs.length > 1 ? `<div class="seg">${dirs.map((d) =>
         `<button class="${d === dir ? "on" : ""}" data-act="dir" data-href="#/line/${encodeURIComponent(r.id)}/${d}">→ ${esc(main[d].h)}</button>`).join("")}</div>` : ""}
       <h2>${t("Towards {head}", { head: esc(p.h) })}</h2>

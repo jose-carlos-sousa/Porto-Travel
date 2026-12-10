@@ -32,6 +32,12 @@ export function createAgentTools(ctx) {
   const { state, trip, norm } = ctx;
   const now = () => (ctx.now ? ctx.now() : new Date());
   const short = (routeId) => ctx.routeOf(routeId)?.short || String(routeId);
+  // which network a route belongs to when its number alone could mislead (DTS numbers overlap STCP's;
+  // Metrobus times are estimates from the published frequency)
+  const netOf = (routeId) => {
+    const r = ctx.routeOf(routeId);
+    return r?.approx ? { network: "Metrobus", approximate: true } : r?.op ? { network: r.op } : {};
+  };
   const kindOf = (s) => (s.mode === "metro" ? "station" : s.mode === "train" ? "train_station" : s.mode === "unir" ? "unir_stop" : "stop");
   const allStops = () => (state.unirStops?.length ? [...state.stops, ...state.unirStops] : state.stops);
   // Unir stops aren't in the trip planner's network: plan to/from their position
@@ -179,7 +185,7 @@ export function createAgentTools(ctx) {
     if (l.type === "ride") {
       const other = otherRuns(net, l);
       return {
-        type: "ride", mode: l.mode, line: short(l.route), headsign: l.head, board: stopName(l.board), alight: stopName(l.alight),
+        type: "ride", mode: l.mode, line: short(l.route), ...netOf(l.route), headsign: l.head, board: stopName(l.board), alight: stopName(l.alight),
         depart: hhmm(l.start), arrive: hhmm(l.end), stops: l.stops, ...(l.train ? { trainNumber: l.train } : {}), ...(l.live ? { live: true } : {}),
         ...(other ? { otherRunsOfThisRide: other } : {}),
       };
@@ -280,7 +286,7 @@ export function createAgentTools(ctx) {
       }
     }
     return [...best.values()].sort((a, b) => a.t - b.t).slice(0, 15)
-      .map((d) => ({ line: short(d.route), headsign: d.head, time: hhmm(d.t), fromStop: d.at, ...(d.t >= 86400 ? { afterMidnight: true } : {}) }));
+      .map((d) => ({ line: short(d.route), ...netOf(d.route), headsign: d.head, time: hhmm(d.t), fromStop: d.at, ...(d.t >= 86400 ? { afterMidnight: true } : {}) }));
   }
 
   async function next_departures({ stop, line, time, date, last, to } = {}) {
@@ -332,7 +338,7 @@ export function createAgentTools(ctx) {
       .sort((a, b) => a.time - b.time)
       .filter((d) => { const k = `${d.route}|${d.head}|${d.time}`; if (seen.has(k)) return false; seen.add(k); return true; })
       .slice(0, 12)
-      .map((d) => ({ line: short(d.route), ...(d.unir ? { network: "Unir" } : d.mode === "train" ? { network: "CP train", trainNumber: d.train } : {}), headsign: d.head, time: hhmm(d.time), inMinutes: Math.round((d.time - t) / 60), ...(names.size > 1 && d.at ? { fromStop: d.at } : {}) }));
+      .map((d) => ({ line: short(d.route), ...(d.unir ? { network: "Unir" } : d.mode === "train" ? { network: "CP train", trainNumber: d.train } : netOf(d.route)), headsign: d.head, time: hhmm(d.time), inMinutes: Math.round((d.time - t) / 60), ...(names.size > 1 && d.at ? { fromStop: d.at } : {}) }));
     const live = !fromNow ? [] : group.filter((s) => s.mode === "bus").flatMap((s) => ctx.arrivalsFor(s.id, 20))
       .filter((a) => a.age <= ctx.STALE_SEC && lineMatches(a.bus.route, lineQ))
       .filter((a) => {
@@ -357,6 +363,8 @@ export function createAgentTools(ctx) {
     if (group.every((s) => s.mode === "metro")) out.note = "Metro has no live positions: timetable only.";
     else if (group.every((s) => s.mode === "train")) out.note = "CP trains: timetable only (no live delays). Suggest checking the train number on cp.pt.";
     else if (group.every((s) => s.mode === "unir")) out.note = "Unir buses have no live positions: timetable only (from the AMP).";
+    else if (scheduled.length && scheduled.every((d) => d.network === "DTS")) out.note = "DTS buses (Douro, Tâmega e Sousa) have no live positions: timetable only. Their line numbers overlap STCP's: say 'DTS' with the number.";
+    else if (scheduled.some((d) => d.approximate)) out.note = "Metrobus times are approximate (Metro do Porto publishes only the frequency: every 10 min at weekday peaks, 15 min otherwise). Say 'about'.";
     else if (fromNow && !live.length) out.note = "No live buses are heading here right now; times are from the timetable.";
     const endsHere = (s) => {
       const i = net.idx.get(s.id);
@@ -406,11 +414,16 @@ export function createAgentTools(ctx) {
       return { headsign: p.h, stopCount: names.length, stops: names.length > 70 ? [...names.slice(0, 35), "…", ...names.slice(-34)] : names };
     });
     const nowMs = now().getTime();
-    const liveBuses = route.mode !== "bus" ? null
+    const liveBuses = route.mode !== "bus" || route.op || route.approx ? null
       : state.buses.filter((b) => ctx.rid(b.route) === route.id && (nowMs - Date.parse(b.ts)) / 1000 <= ctx.STALE_SEC).length;
-    const out = { line: route.short, name: route.long, mode: route.mode, directions, liveBuses, link: `#/line/${encodeURIComponent(route.id)}` };
+    const out = { line: route.short, name: route.long, mode: route.mode, ...netOf(route.id), directions, liveBuses, link: `#/line/${encodeURIComponent(route.id)}` };
+    const twins = state.routeList.filter((r) => r !== route && r.short === route.short)
+      .map((r) => ({ network: r.approx ? "Metrobus" : r.op || (r.mode === "bus" ? "STCP" : r.mode), name: r.long, link: `#/line/${encodeURIComponent(r.id)}` }));
+    if (twins.length) out.sameNumberElsewhere = twins;
     if (route.mode === "metro") out.note = "Metro has no live positions.";
     if (route.mode === "train") out.note = "CP train line: timetable only, no live positions or delays.";
+    if (route.op === "DTS") out.note = "DTS line (Douro, Tâmega e Sousa): timetable only, no live positions.";
+    if (route.approx) out.note = "Metrobus: approximate times only (Metro do Porto publishes just the frequency: every 10 min at weekday peaks 07–10 and 17–20, 15 min otherwise, 06:30–22:00).";
     return out;
   }
 
