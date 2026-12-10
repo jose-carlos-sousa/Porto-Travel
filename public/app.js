@@ -81,7 +81,8 @@ async function loadStatic() {
     })));
   state.routeList = rj.routes;
   state.meta = rj.meta;
-  for (const r of rj.routes) { state.routes.set(r.id, r); state.routeByShort.set(r.short, r); }
+  // a line number names the first route with it (STCP before DTS, whose numbers overlap)
+  for (const r of rj.routes) { state.routes.set(r.id, r); if (!state.routeByShort.has(r.short)) state.routeByShort.set(r.short, r); }
   state.stops = sj;
   for (const s of sj) state.stopById.set(s.id, s);
   for (const raw of pj) {
@@ -499,14 +500,19 @@ const views = {
       return `<a class="linecell" href="#/line/${encodeURIComponent(r.id)}">${badge(r.id)}
         <span class="grow"><div class="sub">${esc(r.long)}</div>${n ? `<div class="sub">${LIVE_()}<b>${t("{n} live", { n })}</b></div>` : ""}</span></a>`;
     };
-    const buses = state.routeList.filter((r) => r.mode === "bus");
+    const buses = state.routeList.filter((r) => r.mode === "bus" && !r.op && !r.approx);
+    const metrobus = state.routeList.filter((r) => r.approx);
+    const dts = state.routeList.filter((r) => r.op === "DTS");
     const metro = state.routeList.filter((r) => r.mode === "metro");
     const trains = state.routeList.filter((r) => r.mode === "train");
     return `${metro.length ? `<h2><span class="metro-m small" aria-hidden="true">M</span> Metro</h2><div class="linegrid">${metro.map(cell).join("")}</div>` : ""}
       ${trains.length ? `<h2><span class="train-t small" aria-hidden="true">${TRAIN_SVG}</span> ${t("CP trains")}</h2>
       <p class="note">${t("Timetable only: CP Porto urban lines and regional trains.")}</p>
       <div class="linegrid">${trains.map(cell).join("")}</div>` : ""}
+      ${metrobus.length ? `<h2>Metrobus</h2><p class="note">${t("Metrobus times are approximate: Metro do Porto publishes only the frequency.")}</p><div class="linegrid">${metrobus.map(cell).join("")}</div>` : ""}
       <h2>${t("STCP buses")}</h2><div class="linegrid">${buses.map(cell).join("")}</div>
+      ${dts.length ? `<h2>${t("DTS buses (Douro, Tâmega e Sousa)")}</h2><p class="note">${t("Timetable only: Felgueiras, Amarante, Penafiel, Paredes, Lousada and the rest of Tâmega e Sousa.")}</p>
+      <div class="linegrid">${dts.map(cell).join("")}</div>` : ""}
       ${state.unirLines?.length ? `<h2><span class="unir-u small" aria-hidden="true">U</span> ${t("Unir buses")}</h2>
       <p class="note">${t("Timetable only: open a stop to see when the bus passes.")}</p>
       <div class="linegrid">${state.unirLines.map((r) => `<a class="linecell" href="#/line/${encodeURIComponent(r.id)}">${badge(r.id)}
@@ -528,7 +534,7 @@ const views = {
     return `
       <div class="titlebar"><h1>${esc(s.name)}</h1>
         <button class="star ${fav ? "on" : ""}" data-act="fav" data-id="${esc(id)}" aria-label="${fav ? t("Remove from favourites") : t("Add to favourites")}">${STAR_SVG}</button></div>
-      <div class="meta">${state.me ? walkInfo(s) : s.routes.every((r) => routeOf(r)?.approx) ? t("Metrobus stop") : t("STCP stop")}${s.zone ? t(" · zone {zone}", { zone: esc(s.zone) }) : ""}</div>
+      <div class="meta">${state.me ? walkInfo(s) : s.routes.every((r) => routeOf(r)?.approx) ? t("Metrobus stop") : s.routes.every((r) => routeOf(r)?.op === "DTS") ? t("DTS stop (Douro, Tâmega e Sousa)") : t("STCP stop")}${s.zone ? t(" · zone {zone}", { zone: esc(s.zone) }) : ""}</div>
       ${lineChips(group.flatMap((x) => x.routes), 12)}
       <h2>${t("Next departures")}</h2>
       <ul class="card list">${deps === null ? `<li class="empty">${t("Loading timetable…")}</li>` : deps.length ? deps.map((d) => `
@@ -874,7 +880,7 @@ function initMap() {
   map = L.map("map", { zoomControl: false, preferCanvas: true }).setView(PORTO, 13);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> · Data: STCP / Porto Digital / AMP (Unir) / CP',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> · Data: STCP / Metro do Porto / Porto Digital / AMP (Unir) / CP / DTS',
   }).addTo(map);
   L.control.zoom({ position: "bottomright" }).addTo(map);
   overlay = L.layerGroup().addTo(map);

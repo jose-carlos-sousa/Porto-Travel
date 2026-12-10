@@ -13,7 +13,7 @@
 //                   scheduled offset (seconds from first stop)
 //   tt-weekday.json, tt-saturday.json, tt-sunday.json — exact timetables per
 //                   day type (see scripts/lib/timetable.mjs), for the trip planner
-import { writeFileSync, mkdirSync } from "node:fs";
+import { writeFileSync, mkdirSync, readFileSync, existsSync } from "node:fs";
 import { basename } from "node:path";
 import { gzipSync } from "node:zlib";
 import { unzipSync, strFromU8 } from "fflate";
@@ -21,6 +21,7 @@ import { loadZip, rows, encodePolyline, simplify } from "./lib/gtfs.mjs";
 import { serviceDateFor, buildTimetable, toSec } from "./lib/timetable.mjs";
 import { CP_GTFS, prepareCpFeed } from "./lib/cp.mjs";
 import { buildMetrobusFiles } from "./lib/metrobus.mjs";
+import { buildDtsFiles } from "./lib/dts.mjs";
 
 const OUT = "public/data";
 const DAY_TYPES = ["weekday", "saturday", "sunday"];
@@ -32,6 +33,9 @@ const FEEDS = [
   { key: "cp", url: CP_GTFS, prefix: "C", mode: "train", sortBase: 2000, prepare: prepareCpFeed, trainNumbers: true, fromToday: true },
   // feeds we build ourselves (files: () => { "routes.txt": text, … }); approx = times are estimates
   { key: "metrobus", files: buildMetrobusFiles, prefix: "X", mode: "bus", sortBase: 1500, approx: true },
+  // DTS (Douro, Tâmega e Sousa) from scripts/data/dts.json (npm run dts); their line numbers overlap STCP's
+  { key: "dts", files: () => buildDtsFiles(JSON.parse(readFileSync("scripts/data/dts.json", "utf8"))), optional: "scripts/data/dts.json",
+    prefix: "D", mode: "bus", sortBase: 3000, op: "DTS", sharedShorts: true },
 ];
 
 const R = 6371000, rad = (d) => (d * Math.PI) / 180;
@@ -91,6 +95,7 @@ function staticFromFeed(f) {
       sort: f.sortBase + Number(r.route_sort_order || f.routesRaw.indexOf(r) + 1),
       mode: f.mode,
       ...(f.approx ? { approx: true } : {}),
+      ...(f.op ? { op: f.op } : {}),
     };
   }
 
@@ -197,6 +202,7 @@ const locals = process.argv.slice(2);
 const built = [];
 const meta = { builtAt: new Date().toISOString(), feeds: {} };
 for (const [i, cfg] of FEEDS.entries()) {
+  if (cfg.optional && !existsSync(cfg.optional)) { console.warn(`  [${cfg.key}] skipped: no ${cfg.optional}`); continue; }
   const { bytes, source } = cfg.files ? { bytes: null, source: `${cfg.key} (built)` } : await loadZip(cfg.dataset, locals[i], cfg.url);
   let feed = readFeed(cfg, bytes);
   if (cfg.prepare) feed = cfg.prepare(feed);
@@ -209,7 +215,7 @@ for (const [i, cfg] of FEEDS.entries()) {
 
 // short names must stay unique across operators (live buses are looked up by short name)
 const shorts = new Map();
-for (const r of built.flatMap((b) => b.routes)) {
+for (const r of built.filter((b) => !b.feed.sharedShorts).flatMap((b) => b.routes)) {
   if (shorts.has(r.short)) throw new Error(`Route short name "${r.short}" used by ${shorts.get(r.short)} and ${r.id}`);
   shorts.set(r.short, r.id);
 }

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Live STCP bus map for Porto — Cloudflare Worker + static PWA",
+  "description": "Live STCP bus map for Porto \u2014 Cloudflare Worker + static PWA",
   "scripts": {
     "gtfs": "node scripts/build-gtfs.mjs",
     "vendor": "node scripts/vendor.mjs",
@@ -13,7 +13,8 @@
     "test": "node --test \"tests/*.test.mjs\"",
     "e2e": "node tests/e2e/mobile.e2e.mjs",
     "eval:agent": "node scripts/eval-agent.mjs",
-    "unir": "node scripts/build-unir.mjs"
+    "unir": "node scripts/build-unir.mjs",
+    "dts": "node scripts/fetch-dts.mjs"
   },
   "devDependencies": {
     "fflate": "^0.8.3",
