@@ -199,3 +199,14 @@ test("trip cards say 'My location' in the app's language", async () => {
   setLang("en", { save: false });
   assert.equal(cardsFrom(res)[0].title, "My location → Aeroporto");
 });
+
+test("addUnirToState: each line's stops in travel order per direction", () => {
+  const state = { stopById: new Map(), routes: new Map(), routeByShort: new Map() };
+  addUnirToState(state, { ...unirData, lines: { "6001": [
+    { dir: "1", head: "Maia", stops: ["mai:7", "mai:6", "gone:1"] },
+    { dir: "2", head: "Porto", stops: ["mai:6"] }, // one stop: not a usable order
+  ] } });
+  const l = state.unirLines.find((x) => x.short === "6001");
+  assert.deepEqual(l.dirs.map((d) => [d.dir, d.head, d.stops.map((s) => s.code)]), [["1", "Maia", ["mai:7", "mai:6"]]]);
+  assert.deepEqual(state.unirLines.find((x) => x.short === "6016").dirs, []);
+});

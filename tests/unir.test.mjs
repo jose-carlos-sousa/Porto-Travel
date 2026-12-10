@@ -80,3 +80,18 @@ test("handleUnir: upstream trouble is a 502", async () => {
   const r2 = await handleUnir(new URL("https://x/api/unir?stop=prt:1&date=2026-12-04"), ctx, { json, fetchFn: async () => new Response("<html>", { status: 200 }), cache: memCache() });
   assert.equal(r2.status, 502);
 });
+
+test("orderUnirLines: stop order per line and direction from the main pattern", async () => {
+  const { orderUnirLines } = await import("../scripts/lib/unir.mjs");
+  const d = (linha, sentido, padrao, ordem, destino = "Fim") => ({ linha, sentido, padrao, "ordem:": ordem, destino });
+  const out = orderUnirLines([
+    { code: "b", horarios: [d("5002", "1", "A", 2), d("5002", "1", "A", 2), d("5002", "2", "A", 1, "Início")] },
+    { code: "a", horarios: [d("5002", "1", "A", 1), d("5002", "1", "S", 1)] },
+    { code: "c", horarios: [d("5002", "1", "A", 3), d("5002", "2", "A", 0, "Início"), { linha: "5002", sentido: "1" }] },
+    { code: "z", horarios: [d("5002", "1", "S", 2)] },
+  ]);
+  assert.deepEqual(out, { "5002": [
+    { dir: "1", head: "Fim", stops: ["a", "b", "c"] },
+    { dir: "2", head: "Início", stops: ["c", "b"] },
+  ] });
+});

@@ -33,12 +33,20 @@ export function addUnirToState(state, data) {
   state.unirStops = stops;
   for (const s of stops) state.stopById.set(s.id, s);
   for (const l of lines) ensureUnirRoute(state, l);
-  // for the Lines tab: every Unir line with its stops (unordered: AMP publishes no route sequence)
+  // for the Lines tab: every Unir line with its stops, and per direction the stops
+  // in travel order (data.lines, built from the AMP timetables by npm run unir)
   const byLine = new Map(lines.map((l) => [unirRouteId(l), []]));
   for (const s of stops) for (const r of s.routes) byLine.get(r)?.push(s);
-  state.unirLines = lines.map((l) => ({ ...unirRoute(l), stops: byLine.get(unirRouteId(l)) }))
+  state.unirLines = lines.map((l) => ({ ...unirRoute(l), stops: byLine.get(unirRouteId(l)), dirs: unirDirs(state, data?.lines?.[l]) }))
     .sort((a, b) => a.short.localeCompare(b.short, "pt", { numeric: true }));
   return stops.length;
+}
+
+/** [{ dir, head, stops: ["mat:114", …] }] -> [{ dir, head, stops: [stop, …] }] (stops we know of, in order) */
+function unirDirs(state, dirs) {
+  return (Array.isArray(dirs) ? dirs : [])
+    .map((d) => ({ dir: String(d.dir), head: String(d.head || ""), stops: (d.stops || []).map((c) => state.stopById.get(`U:${c}`)).filter(Boolean) }))
+    .filter((d) => d.stops.length > 1);
 }
 
 export function ensureUnirRoute(state, line) {

@@ -367,11 +367,29 @@ function metroStop(s) {
     <p class="note">${train ? t("Train times are from CP's published timetable; delays aren't shown. Check the train number on cp.pt before you travel.") : t("Metro times are from the published timetable; there is no live Metro data.")}</p>`;
 }
 
-// Unir line: the stops it serves (AMP publishes no stop order), closest first when we know where you are
-function unirLine(r) {
+// Unir line: its stops in travel order per direction (from the AMP timetables);
+// a line we have no order for lists its stops closest first, or by name
+function unirLine(r, dirArg) {
   const line = state.unirLines?.find((x) => x.id === r.id);
   const stops = line?.stops || [];
   const list = state.me
+  const dirs = line?.dirs || [];
+  if (dirs.length) {
+    const d = dirs.find((x) => x.dir === String(dirArg)) || dirs[0];
+    const ordered = new Set(dirs.flatMap((x) => x.stops));
+    const others = stops.filter((s) => !ordered.has(s));
+    const near = state.me ? d.stops.reduce((b, s) => { const m = haversine(state.me.lat, state.me.lon, s.lat, s.lon); return m < b.m ? { s, m } : b; }, { s: null, m: Infinity }).s : null;
+    const strip = d.stops.map((s) => `<li class="stop"><a href="#/stop/${encodeURIComponent(s.id)}">${esc(s.name)}</a>${s === near ? ` <span class="sub">· ${walkInfo(s)}</span>` : ""}</li>`).join("");
+    return `<div class="titlebar"><h1>${badge(r.id)} Unir ${esc(r.short)}</h1></div>
+      <p class="meta">${tn(d.stops.length, "{n} stop", "{n} stops")} · ${t("timetable only")}</p>
+      ${dirs.length > 1 ? `<div class="seg">${dirs.map((x) =>
+        `<button class="${x === d ? "on" : ""}" data-act="dir" data-href="#/line/${encodeURIComponent(r.id)}/${encodeURIComponent(x.dir)}">→ ${esc(x.head)}</button>`).join("")}</div>` : ""}
+      <h2>${t("Towards {head}", { head: esc(d.head) })}</h2>
+      <div class="card"><ul class="strip" style="--c:${esc(r.color)}">${strip}</ul></div>
+      <p class="note">${t("Open a stop to see when this bus passes.")}</p>
+      ${others.length ? `<h2>${t("Other stops on some trips")}</h2>
+      <ul class="card list">${others.map((s) => `<li><a class="row" href="#/stop/${encodeURIComponent(s.id)}">${kindIcon(s)}<span class="grow"><div class="title">${esc(s.name)}</div></span></a></li>`).join("")}</ul>` : ""}`;
+  }
     ? stops.map((s) => [s, haversine(state.me.lat, state.me.lon, s.lat, s.lon)]).sort((a, b) => a[1] - b[1]).map((x) => x[0])
     : [...stops].sort((a, b) => a.name.localeCompare(b.name, "pt"));
   return `<div class="titlebar"><h1>${badge(r.id)} Unir ${esc(r.short)}</h1></div>
@@ -523,7 +541,7 @@ const views = {
   line(id, dirArg) {
     const r = routeOf(id);
     if (!r) return `<div class="empty">${t("Unknown line.")}</div>`;
-    if (r.mode === "unir") return unirLine(r);
+    if (r.mode === "unir") return unirLine(r, dirArg);
     const pats = state.patternsByRoute.get(r.id) || [];
     const main = {}; // most frequent pattern per direction
     for (const p of pats) if (!main[p.d] || p.n > main[p.d].n) main[p.d] = p;
