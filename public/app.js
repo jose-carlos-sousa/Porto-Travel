@@ -11,6 +11,7 @@ import { createPoller } from "./js/poller.js";
 import { departuresAt } from "./js/planner.js";
 import { mergeDepartures, nearBoard, groupByName } from "./js/board.js";
 import { t, tn, initLang, setLang, getLang, onLang } from "./js/i18n.js";
+import { vehicleIcon, bearingBetween, shortestAngle, lerpLatLng, arrowRadius, PILL_ZOOM } from "./js/markers.js";
 initLang();
 
 // When packaged as a mobile app, set window.PORTO_API_BASE to the Worker URL
@@ -372,7 +373,6 @@ function metroStop(s) {
 function unirLine(r, dirArg) {
   const line = state.unirLines?.find((x) => x.id === r.id);
   const stops = line?.stops || [];
-  const list = state.me
   const dirs = line?.dirs || [];
   if (dirs.length) {
     const d = dirs.find((x) => x.dir === String(dirArg)) || dirs[0];
@@ -390,6 +390,7 @@ function unirLine(r, dirArg) {
       ${others.length ? `<h2>${t("Other stops on some trips")}</h2>
       <ul class="card list">${others.map((s) => `<li><a class="row" href="#/stop/${encodeURIComponent(s.id)}">${kindIcon(s)}<span class="grow"><div class="title">${esc(s.name)}</div></span></a></li>`).join("")}</ul>` : ""}`;
   }
+  const list = state.me
     ? stops.map((s) => [s, haversine(state.me.lat, state.me.lon, s.lat, s.lon)]).sort((a, b) => a[1] - b[1]).map((x) => x[0])
     : [...stops].sort((a, b) => a.name.localeCompare(b.name, "pt"));
   return `<div class="titlebar"><h1>${badge(r.id)} Unir ${esc(r.short)}</h1></div>
@@ -897,7 +898,7 @@ function initMap() {
   if (state.unirStops.length) addUnirMarkers();
   sharingLayer = L.layerGroup();
   addSharingControl();
-  map.on("zoomend", syncStopsLayer);
+  map.on("zoomend", () => { syncStopsLayer(); syncVehicles(); });
   map.on("click", (e) => {
     const pick = parseHash().params.get("pick");
     const { lat, lng } = e.latlng;
@@ -1010,18 +1011,9 @@ function showMap(params) {
       .bindTooltip(s.name, { permanent: true, direction: "top", offset: [0, -8] }));
   }
 
-  // Buses as small dots at their exact position. Big labels made buses on the
-  // coastal road look like they were in the sea when zoomed out.
-  busLayer.clearLayers();
-  for (const b of state.buses) {
-    if (line && rid(b.route) !== rid(line)) continue;
-    const stale = ago(b.ts) > STALE_SEC;
-    busLayer.addLayer(L.circleMarker([b.lat, b.lon], {
-      radius: busId === b.id ? 9 : 6, color: "#fff", weight: 2,
-      fillColor: routeColor(b.route), fillOpacity: stale ? 0.4 : 1,
-    }).bindTooltip(`${esc(routeLabel(b.route))}${b.matches[0] ? ` → ${esc(b.matches[0].p.h)}` : ""}`, { className: "bus-tip", direction: "top" })
-      .on("click", () => { location.hash = `#/bus/${encodeURIComponent(b.id)}`; }));
-  }
+  // Live vehicles: line-number pills with a heading arrow, dots when zoomed out
+  lastVehicles = { list: liveVehicles().filter((v) => !line || rid(v.route) === rid(line)), selected: busId };
+  syncVehicles();
 
   meLayer.clearLayers();
   if (state.me) {
@@ -1040,6 +1032,72 @@ function showMap(params) {
     else if (state.me) map.setView([state.me.lat, state.me.lon], 16);
   }
   syncStopsLayer();
+}
+
+// ---------- live vehicle markers ----------
+// One Leaflet marker per vehicle, kept across refreshes so it can glide to its
+// new position and turn its arrow instead of being redrawn.
+const vehMarkers = new Map(); // id -> { m, lat, lon, heading, rot, key, href }
+let lastVehicles = { list: [], selected: null };
+const GLIDE_MS = 1000;
+
+/** Everything live on the map, in one shape. */
+function liveVehicles() {
+  return state.buses.map((b) => ({
+    id: b.id, route: b.route, lat: b.lat, lon: b.lon, bearing: b.bearing, ts: b.ts, glyph: "bus",
+    tip: `${routeLabel(b.route)}${b.matches?.[0] ? ` → ${b.matches[0].p.h}` : ""}`, href: `#/bus/${encodeURIComponent(b.id)}`,
+  }));
+}
+
+function glide(e, to) {
+  const from = [e.m.getLatLng().lat, e.m.getLatLng().lng];
+  const start = performance.now(), run = ++e.run;
+  const step = (now) => {
+    if (run !== e.run) return;
+    const f = Math.min(1, (now - start) / GLIDE_MS);
+    e.m.setLatLng(lerpLatLng(from, to, f < 1 ? 1 - (1 - f) ** 3 : 1));
+    if (f < 1) requestAnimationFrame(step);
+  };
+  if (document.hidden) e.m.setLatLng(to); else requestAnimationFrame(step);
+}
+
+function syncVehicles() {
+  if (!map) return;
+  const zoom = map.getZoom(), pill = zoom >= PILL_ZOOM, seen = new Set();
+  for (const v of lastVehicles.list) {
+    seen.add(v.id);
+    let e = vehMarkers.get(v.id);
+    if (!e) {
+      e = { lat: v.lat, lon: v.lon, heading: null, rot: null, key: "", run: 0 };
+      e.m = L.marker([v.lat, v.lon], { keyboard: false, riseOnHover: true })
+        .on("click", () => { location.hash = e.href; }).bindTooltip("", { className: "bus-tip", direction: "top", offset: [0, -10] });
+      vehMarkers.set(v.id, e);
+      busLayer.addLayer(e.m);
+    } else if (e.lat !== v.lat || e.lon !== v.lon) {
+      const h = bearingBetween(e, v);
+      if (h != null) e.heading = h;
+      e.lat = v.lat; e.lon = v.lon;
+      glide(e, [v.lat, v.lon]);
+    }
+    if (Number.isFinite(v.bearing)) e.heading = v.bearing;
+    e.href = v.href;
+    if (e.heading != null) e.rot = e.rot == null ? e.heading : shortestAngle(e.rot, e.heading);
+    const r = routeOf(v.route), sel = lastVehicles.selected === v.id, stale = ago(v.ts) > STALE_SEC;
+    const key = [pill, routeLabel(v.route), r?.color, r?.text, v.glyph, stale, sel, e.rot != null].join("|");
+    if (key !== e.key) {
+      e.key = key;
+      const ic = vehicleIcon({ label: routeLabel(v.route), color: r?.color, text: r?.text, bearing: e.rot, glyph: v.glyph, zoom, stale, selected: sel });
+      e.size = ic.size;
+      e.m.setIcon(L.divIcon({ className: "veh-icon", html: ic.html, iconSize: ic.size, iconAnchor: ic.anchor }));
+      e.m.setZIndexOffset(sel ? 1000 : pill ? 100 : 0);
+    } else if (e.rot != null) {
+      const st = e.m.getElement()?.querySelector(".veh-arrow")?.style;
+      st?.setProperty("--b", `${Math.round(e.rot)}deg`);
+      st?.setProperty("--r", `${arrowRadius(e.size[0], e.size[1], e.rot)}px`);
+    }
+    e.m.setTooltipContent(esc(v.tip));
+  }
+  for (const [id, e] of vehMarkers) if (!seen.has(id)) { busLayer.removeLayer(e.m); vehMarkers.delete(id); }
 }
 
 // ---------- boot ----------
