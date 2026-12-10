@@ -20,14 +20,18 @@ import { unzipSync, strFromU8 } from "fflate";
 import { loadZip, rows, encodePolyline, simplify } from "./lib/gtfs.mjs";
 import { serviceDateFor, buildTimetable, toSec } from "./lib/timetable.mjs";
 import { CP_GTFS, prepareCpFeed } from "./lib/cp.mjs";
+import { buildMetrobusFiles } from "./lib/metrobus.mjs";
 
 const OUT = "public/data";
 const DAY_TYPES = ["weekday", "saturday", "sunday"];
 const FEEDS = [
   { key: "stcp", dataset: "horarios-paragens-e-rotas-stcp", prefix: "", mode: "bus", sortBase: 0 },
-  { key: "metro", dataset: "horarios-paragens-e-rotas-metro-porto", prefix: "M", mode: "metro", sortBase: 1000 },
+  // Metro do Porto's own file (the portal's "Fonte - Mais Recente" link); the portal's uploaded copies can be broken zips
+  { key: "metro", url: "https://www.metrodoporto.pt/metrodoporto/uploads/document/file/794/google_transit.zip", prefix: "M", mode: "metro", sortBase: 1000 },
   // CP publishes a year ahead: use the coming days' timetable, not the last one in the feed
   { key: "cp", url: CP_GTFS, prefix: "C", mode: "train", sortBase: 2000, prepare: prepareCpFeed, trainNumbers: true, fromToday: true },
+  // feeds we build ourselves (files: () => { "routes.txt": text, … }); approx = times are estimates
+  { key: "metrobus", files: buildMetrobusFiles, prefix: "X", mode: "bus", sortBase: 1500, approx: true },
 ];
 
 const R = 6371000, rad = (d) => (d * Math.PI) / 180;
@@ -57,8 +61,8 @@ const fmt8 = (d) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0
 const fmtDate = (s) => (s ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : null);
 
 function readFeed(cfg, bytes) {
-  const files = unzipSync(bytes);
-  const txt = (name) => (files[name] ? strFromU8(files[name]) : "");
+  const files = bytes ? unzipSync(bytes) : cfg.files();
+  const txt = (name) => (!files[name] ? "" : typeof files[name] === "string" ? files[name] : strFromU8(files[name]));
   const list = (name) => (files[name] ? [...rows(txt(name))] : []);
   return {
     ...cfg,
@@ -86,6 +90,7 @@ function staticFromFeed(f) {
       text: "#" + (r.route_text_color || "FFFFFF"),
       sort: f.sortBase + Number(r.route_sort_order || f.routesRaw.indexOf(r) + 1),
       mode: f.mode,
+      ...(f.approx ? { approx: true } : {}),
     };
   }
 
@@ -192,7 +197,7 @@ const locals = process.argv.slice(2);
 const built = [];
 const meta = { builtAt: new Date().toISOString(), feeds: {} };
 for (const [i, cfg] of FEEDS.entries()) {
-  const { bytes, source } = await loadZip(cfg.dataset, locals[i], cfg.url);
+  const { bytes, source } = cfg.files ? { bytes: null, source: `${cfg.key} (built)` } : await loadZip(cfg.dataset, locals[i], cfg.url);
   let feed = readFeed(cfg, bytes);
   if (cfg.prepare) feed = cfg.prepare(feed);
   const s = staticFromFeed(feed);

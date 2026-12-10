@@ -444,7 +444,7 @@ export function createTrip(ctx, hooks = {}) {
         }
         const between = l.stopIds.slice(1, -1);
         items.push(`<li class="tl-ride" style="--c:${esc(ctx.routeColor(l.route))}">
-          <div class="tl-time">${l.live ? ctx.LIVE : ""}${clock(l.start)}</div>
+          <div class="tl-time">${l.live ? ctx.LIVE : ""}${ctx.routeOf(l.route)?.approx ? "≈" : ""}${clock(l.start)}</div>
           <div class="tl-body"><div>
             <div class="tl-line">${badge(l.route)} <span>→ ${esc(l.head)}</span></div>
             <div class="sub">${t(l.mode === "metro" ? "Metro from {stop}" : l.mode === "train" ? "Train from {stop}" : "Bus from {stop}", { stop: `<b>${name(l.board)}</b>` })}${l.train ? ` · ${t("train {n}", { n: esc(l.train) })}` : ""}${l.live ? ` · <span class="livetxt">${l.busId ? t("live, bus {id}", { id: esc(l.busId) }) : t("live")}</span>` : ""}</div>

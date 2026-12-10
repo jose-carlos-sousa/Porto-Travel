@@ -528,17 +528,18 @@ const views = {
     return `
       <div class="titlebar"><h1>${esc(s.name)}</h1>
         <button class="star ${fav ? "on" : ""}" data-act="fav" data-id="${esc(id)}" aria-label="${fav ? t("Remove from favourites") : t("Add to favourites")}">${STAR_SVG}</button></div>
-      <div class="meta">${state.me ? walkInfo(s) : t("STCP stop")}${s.zone ? t(" · zone {zone}", { zone: esc(s.zone) }) : ""}</div>
+      <div class="meta">${state.me ? walkInfo(s) : s.routes.every((r) => routeOf(r)?.approx) ? t("Metrobus stop") : t("STCP stop")}${s.zone ? t(" · zone {zone}", { zone: esc(s.zone) }) : ""}</div>
       ${lineChips(group.flatMap((x) => x.routes), 12)}
       <h2>${t("Next departures")}</h2>
       <ul class="card list">${deps === null ? `<li class="empty">${t("Loading timetable…")}</li>` : deps.length ? deps.map((d) => `
         <li><a class="row" href="${d.busId ? `#/bus/${encodeURIComponent(d.busId)}` : `#/line/${encodeURIComponent(d.route)}`}">${badge(d.route)}
-          <span class="grow"><div class="title">→ ${esc(d.head)}</div><div class="sub">${d.live ? t("live") : trip.clock(d.t)}</div></span>
+          <span class="grow"><div class="title">→ ${esc(d.head)}</div><div class="sub">${d.live ? t("live") : `${routeOf(d.route)?.approx ? "≈ " : ""}${trip.clock(d.t)}`}</div></span>
           <span class="right">${depTime(d, nowSec)}</span></a></li>`).join("") : `<li class="empty">${t("No more departures today.")}</li>`}</ul>
       <div class="actions">
         <a class="btn" href="${trip.tripHash({ from: "me", to: `stop:${id}` })}">${ROUTE_SVG} ${t("Directions to here")}</a>
         <a class="btn ghost mapbtn" href="#/map?stop=${encodeURIComponent(id)}">${t("Show on map")}</a></div>
-      <p class="note">${LIVE_()} ${t("= live (bus GPS). Other times are from the timetable.")}</p>`;
+      <p class="note">${LIVE_()} ${t("= live (bus GPS). Other times are from the timetable.")}</p>
+      ${group.some((x) => x.routes.some((r) => routeOf(r)?.approx)) ? `<p class="note">${t("Metrobus times are approximate: Metro do Porto publishes only the frequency.")}</p>` : ""}`;
   },
 
   line(id, dirArg) {
@@ -578,7 +579,7 @@ const views = {
 
     return `
       <div class="titlebar"><h1>${badge(r.id)} ${esc(r.long)}</h1></div>
-      <div class="meta">${r.mode === "metro" ? (liveTrains(r.id).length ? tn(liveTrains(r.id).length, "Metro do Porto · {n} train live on this line", "Metro do Porto · {n} trains live on this line") : t("Metro do Porto · timetable only (no live positions)")) : r.mode === "train" ? t("CP · timetable only (no live positions)") : tn(buses.length, "{n} bus live on this line · {k} in this direction", "{n} buses live on this line · {k} in this direction", { k: nHere })}</div>
+      <div class="meta">${r.mode === "metro" ? (liveTrains(r.id).length ? tn(liveTrains(r.id).length, "Metro do Porto · {n} train live on this line", "Metro do Porto · {n} trains live on this line") : t("Metro do Porto · timetable only (no live positions)")) : r.mode === "train" ? t("CP · timetable only (no live positions)") : r.approx ? t("Metrobus · approximate times (Metro do Porto publishes only the frequency)") : tn(buses.length, "{n} bus live on this line · {k} in this direction", "{n} buses live on this line · {k} in this direction", { k: nHere })}</div>
       ${dirs.length > 1 ? `<div class="seg">${dirs.map((d) =>
         `<button class="${d === dir ? "on" : ""}" data-act="dir" data-href="#/line/${encodeURIComponent(r.id)}/${d}">→ ${esc(main[d].h)}</button>`).join("")}</div>` : ""}
       <h2>${t("Towards {head}", { head: esc(p.h) })}</h2>
